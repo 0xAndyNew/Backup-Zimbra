@@ -911,7 +911,11 @@ zb_tui_run_backup_menu() {
             zb_run_adhoc_users "$emails" "$dir_override" "$adhoc_req_mount" || true
             tip_dir="${dir_override%/}"
             [[ "${tip_dir##*/}" =~ ^[Aa]ccount$ ]] || tip_dir="${tip_dir}/account"
-            zb_info "Tip: Use Menu 4 (Restore from Custom Dir -> $tip_dir) to restore account backups."
+            if [[ "$tip_dir" == "${DEFAULT_BACKUP_DIR%/}/account" || "$tip_dir" == "$DEFAULT_BACKUP_DIR" ]]; then
+                zb_info "Tip: Use Menu 3 -> 'u' (Ad-hoc Account Backups) to restore this account backup directly."
+            else
+                zb_info "Tip: Use Menu 4 (Restore from Custom Dir -> $tip_dir) to restore this account backup."
+            fi
             zb_pause
             ;;
         0) return 0 ;;
@@ -1005,41 +1009,58 @@ zb_tui_restore_from_catalog() {
     zb_resolve_backup_selector "$sel" "$custom_dir" "$filter_job" || { zb_pause; return 1; }
     local chosen_snap="$ZB_SELECTED_DIR"
 
-    zb_msg ""
-    zb_msg "Step 2 - Restore Scope:"
-    zb_msg "  1) Full server (all domains, accounts, DLs, aliases, signatures, mailboxes)"
-    zb_msg "  2) By domain(s)"
-    zb_msg "  3) Specific user account(s) (search & select 1 or more users)"
-    local sc_c
-    sc_c="$(zb_tui_prompt_default "Select scope (1-3)" "3")"
-
     local -a restore_args=(--from "$chosen_snap")
     [[ -n "$custom_dir" ]] && restore_args+=(--dir "$custom_dir")
     [[ -n "$filter_job" ]] && restore_args+=(--job "$filter_job")
 
     local single_user_selected=0
-    case "$sc_c" in
-        1)
-            restore_args+=(--all)
-            ;;
-        2)
-            if [[ -f "$chosen_snap/domains/domains.txt" ]]; then
-                zb_msg "Domains in snapshot: $(tr '\n' ' ' < "$chosen_snap/domains/domains.txt")"
-            fi
-            local dom_csv
-            dom_csv="$(zb_tui_prompt_default "Enter domain(s) to restore (comma-separated)" "")"
-            [[ -n "$dom_csv" ]] || return 0
-            restore_args+=(--domain "$dom_csv")
-            ;;
-        3)
-            zb_tui_select_users_from_snapshot "$chosen_snap" || { zb_pause; return 0; }
-            restore_args+=(--users "$ZB_PICKED_USERS_CSV")
-            [[ "$ZB_PICKED_USERS_CSV" != *,* ]] && single_user_selected=1
-            ;;
-        *)
-            return 0
-            ;;
-    esac
+    local snap_acc_cnt=0 sole_snap_acc=""
+    if [[ -f "$chosen_snap/accounts/active_accounts.txt" ]]; then
+        snap_acc_cnt="$(awk 'NF { c++ } END { print c+0 }' "$chosen_snap/accounts/active_accounts.txt" 2>/dev/null || printf '0')"
+        if (( snap_acc_cnt == 1 )); then
+            sole_snap_acc="$(awk 'NF { print $1; exit }' "$chosen_snap/accounts/active_accounts.txt" 2>/dev/null || printf '')"
+            sole_snap_acc="$(zb_trim "$sole_snap_acc")"
+        fi
+    fi
+
+    if (( snap_acc_cnt == 1 )) && [[ -n "$sole_snap_acc" ]]; then
+        zb_msg ""
+        zb_msg "Step 2 - Restore Account (single-account snapshot):"
+        zb_msg "  Selected Account : $sole_snap_acc"
+        restore_args+=(--users "$sole_snap_acc")
+        single_user_selected=1
+    else
+        zb_msg ""
+        zb_msg "Step 2 - Restore Scope:"
+        zb_msg "  1) Full server (all domains, accounts, DLs, aliases, signatures, mailboxes)"
+        zb_msg "  2) By domain(s)"
+        zb_msg "  3) Specific user account(s) (search & select 1 or more users)"
+        local sc_c
+        sc_c="$(zb_tui_prompt_default "Select scope (1-3)" "3")"
+
+        case "$sc_c" in
+            1)
+                restore_args+=(--all)
+                ;;
+            2)
+                if [[ -f "$chosen_snap/domains/domains.txt" ]]; then
+                    zb_msg "Domains in snapshot: $(tr '\n' ' ' < "$chosen_snap/domains/domains.txt")"
+                fi
+                local dom_csv
+                dom_csv="$(zb_tui_prompt_default "Enter domain(s) to restore (comma-separated)" "")"
+                [[ -n "$dom_csv" ]] || return 0
+                restore_args+=(--domain "$dom_csv")
+                ;;
+            3)
+                zb_tui_select_users_from_snapshot "$chosen_snap" || { zb_pause; return 0; }
+                restore_args+=(--users "$ZB_PICKED_USERS_CSV")
+                [[ "$ZB_PICKED_USERS_CSV" != *,* ]] && single_user_selected=1
+                ;;
+            *)
+                return 0
+                ;;
+        esac
+    fi
 
     local target_u=""
     if (( single_user_selected == 1 )); then
@@ -1109,7 +1130,7 @@ zb_tui_restore_from_catalog() {
 
 zb_tui_restore_job_wizard() {
     zb_load_settings || true
-    zb_tui_header "RESTORE FROM BACKUP JOB"
+    zb_tui_header "RESTORE FROM BACKUP JOB / ACCOUNT"
 
     local -a job_ids=()
     local jid
@@ -1117,18 +1138,25 @@ zb_tui_restore_job_wizard() {
         [[ -n "$jid" ]] && job_ids+=("$jid")
     done < <(zb_job_list_ids)
 
-    if (( ${#job_ids[@]} == 0 )); then
-        zb_warn "No backup jobs configured yet. Create a job in Menu 1, or use Menu 4 (Restore from Custom Dir)."
+    local acct_dir="${DEFAULT_BACKUP_DIR%/}"
+    [[ "${acct_dir##*/}" =~ ^[Aa]ccount$ ]] || acct_dir="${acct_dir}/account"
+    local acct_cnt=0
+    if [[ -d "$acct_dir" && ! -L "$acct_dir" ]]; then
+        acct_cnt="$(find "$acct_dir" -mindepth 1 -maxdepth 2 -type f -name 'manifest' ! -path '*/.pending.*' 2>/dev/null | wc -l | awk '{print $1}')"
+    fi
+
+    if (( ${#job_ids[@]} == 0 && acct_cnt == 0 )); then
+        zb_warn "No backup jobs or ad-hoc account backups found yet. Create a job in Menu 1, run Menu 2 -> 3, or use Menu 4 (Custom Dir)."
         zb_pause
         return 0
     fi
 
-    zb_msg "Configured Backup Jobs (scans ONLY job storage directories):"
+    zb_msg "Select Restore Source:"
     local idx=0
     while (( idx < ${#job_ids[@]} )); do
         (
             if zb_job_load "${job_ids[$idx]}" >/dev/null 2>&1; then
-                printf '  %2d) %-20s [%-11s | %s]\n' "$((idx + 1))" "$JOB_ID" "$BACKUP_TYPE" "$(zb_job_storage_root)"
+                printf '  %2d) %-20s [%-14s | %s]\n' "$((idx + 1))" "$JOB_ID" "$BACKUP_TYPE" "$(zb_job_storage_root)"
             fi
         )
         idx=$((idx + 1))
@@ -1136,27 +1164,46 @@ zb_tui_restore_job_wizard() {
     if (( ${#job_ids[@]} > 1 )); then
         zb_msg "   a) All configured backup jobs"
     fi
+    printf '   u) %-20s [%-14s | %s (%d snapshot(s))]\n' "Ad-hoc Account" "account" "$acct_dir" "$acct_cnt"
     zb_msg "   0) Back to main menu"
     zb_msg ""
 
     local def_pick="1"
-    (( ${#job_ids[@]} > 1 )) && def_pick="a"
+    if (( ${#job_ids[@]} == 0 )); then
+        def_pick="u"
+    elif (( ${#job_ids[@]} > 1 )); then
+        def_pick="a"
+    fi
     local jpick filter_job=""
-    jpick="$(zb_tui_prompt_default "Select job to restore from" "$def_pick")"
+    jpick="$(zb_tui_prompt_default "Select source to restore from" "$def_pick")"
     case "$jpick" in
         0|"")
             return 0
             ;;
+        u|U|account|ACCOUNT|user|USER|users|USERS)
+            if [[ ! -d "$acct_dir" || -L "$acct_dir" ]]; then
+                zb_warn "No ad-hoc account backups found in '$acct_dir' yet (run Menu 2 -> Option 3 first)."
+                zb_pause
+                return 0
+            fi
+            zb_tui_restore_from_catalog "$acct_dir" ""
+            return 0
+            ;;
         a|A|all|ALL)
+            if (( ${#job_ids[@]} == 0 )); then
+                zb_warn "No configured backup jobs found."
+                zb_pause
+                return 0
+            fi
             filter_job=""
             ;;
         *)
-            if [[ "$jpick" =~ ^[0-9]+$ ]] && (( jpick >= 1 && jpick <= ${#job_ids[@]} )); then
-                filter_job="${job_ids[$((jpick - 1))]}"
+            if [[ "$jpick" =~ ^[0-9]+$ ]] && (( 10#$jpick >= 1 && 10#$jpick <= ${#job_ids[@]} )); then
+                filter_job="${job_ids[$((10#$jpick - 1))]}"
             elif zb_valid_slug "$jpick" && [[ -f "$(zb_job_file "$jpick")" ]]; then
                 filter_job="$jpick"
             else
-                zb_warn "Invalid job selection: $jpick"
+                zb_warn "Invalid selection: $jpick"
                 zb_pause
                 return 0
             fi
@@ -1690,7 +1737,7 @@ zb_tui_main() {
         zb_msg "------------------------------------------------------------"
         zb_msg "  1) Jobs & Crontab Schedule   (Create, Edit, Enable/Disable, Delete)"
         zb_msg "  2) Run Backup Now            (Run Job, Force Full, Single Account)"
-        zb_msg "  3) Restore from Backup Job   (Select Configured Job -> Snapshot)"
+        zb_msg "  3) Restore Backup (Job/Acct) (Configured Jobs or Ad-hoc Account Backups)"
         zb_msg "  4) Restore from Custom Dir   (Configure / Scan Other Directory)"
         zb_msg "  5) Backup Catalog & Verify   (Job Snapshots, Search Users, SHA-256)"
         zb_msg "  6) Global Settings & Alerts  (Storage Paths, Disk Limits, Telegram)"

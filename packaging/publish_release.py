@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.23"
+    version = "0.3.24"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -89,6 +89,8 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **Direct Ad-hoc Account Restore inside TUI Menu 3 (`u) Ad-hoc Account`)**:
+  - Restore ad-hoc account backups (`/home/backup/account`) directly from Menu 3 in 1 keypress without manually typing the folder path in Menu 4; single-account snapshots auto-select their account while keeping destination-user redirect, conflict mode, and dry-run options.
 - **Interactive Live Account Picker in TUI Menu 2 -> Option 3 (Ad-hoc Account Backup)**:
   - Press Enter to list all live Zimbra user accounts with numbers (automatically excluding system accounts and distribution lists), filter by keyword/domain, pick by numbers/ranges (`1,3,5` or `1-3`), re-filter (`r`), or paste email(s) directly.
 - **Zero-Impact Live Mail Server Protection & Full LDAP Batching**:
@@ -101,7 +103,7 @@ def main():
 - **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 9)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **362/362** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **366/366** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`
