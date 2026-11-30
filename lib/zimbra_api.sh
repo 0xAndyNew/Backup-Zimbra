@@ -1669,7 +1669,8 @@ zb_run_doctor() (
     while IFS= read -r jroot; do
         [[ -n "$jroot" && -d "$jroot" && ! -L "$jroot" ]] || continue
         local c_p
-        c_p="$(find "$jroot" -maxdepth 3 -type d -name '.pending.*' 2>/dev/null | wc -l | awk '{print $1}')"
+        c_p="$({ find "$jroot" -maxdepth 3 -type d -name '.pending.*' 2>/dev/null || true; } | wc -l | awk '{print $1}')"
+        [[ "$c_p" =~ ^[0-9]+$ ]] || c_p=0
         pend_cnt=$((pend_cnt + c_p))
     done < <(zb_list_job_storage_roots "" 1 2>/dev/null || true)
     if (( pend_cnt == 0 )); then

@@ -707,7 +707,8 @@ zb_tui_select_live_users() {
                 fi
                 local acc_line
                 while IFS= read -r acc_line; do
-                    [[ -n "$acc_line" ]] && all_live+=("$acc_line")
+                    [[ -n "$acc_line" ]] || continue
+                    all_live+=("$acc_line")
                 done < "$live_tmp"
             fi
             rm -f -- "$live_tmp"
@@ -953,7 +954,8 @@ zb_tui_select_users_from_snapshot() {
         local sz_lbl=""
         if [[ -f "$snap_dir/mailboxes/${mail}.tgz" ]]; then
             local b
-            b="$(wc -c < "$snap_dir/mailboxes/${mail}.tgz" | awk '{print $1}')"
+            b="$({ wc -c < "$snap_dir/mailboxes/${mail}.tgz" 2>/dev/null || printf '0'; } | awk '{print $1}')"
+            [[ "$b" =~ ^[0-9]+$ ]] || b=0
             sz_lbl="($(zb_human_bytes "$b"))"
         fi
         printf '  %4d) %-42s %s\n' "$((i + 1))" "$mail" "$sz_lbl"
@@ -1017,6 +1019,7 @@ zb_tui_restore_from_catalog() {
     local snap_acc_cnt=0 sole_snap_acc=""
     if [[ -f "$chosen_snap/accounts/active_accounts.txt" ]]; then
         snap_acc_cnt="$(awk 'NF { c++ } END { print c+0 }' "$chosen_snap/accounts/active_accounts.txt" 2>/dev/null || printf '0')"
+        [[ "$snap_acc_cnt" =~ ^[0-9]+$ ]] || snap_acc_cnt=0
         if (( snap_acc_cnt == 1 )); then
             sole_snap_acc="$(awk 'NF { print $1; exit }' "$chosen_snap/accounts/active_accounts.txt" 2>/dev/null || printf '')"
             sole_snap_acc="$(zb_trim "$sole_snap_acc")"
@@ -1135,17 +1138,49 @@ zb_tui_restore_job_wizard() {
     local -a job_ids=()
     local jid
     while IFS= read -r jid; do
-        [[ -n "$jid" ]] && job_ids+=("$jid")
-    done < <(zb_job_list_ids)
+        [[ -n "$jid" ]] || continue
+        job_ids+=("$jid")
+    done < <(zb_job_list_ids 2>/dev/null || true)
 
-    local acct_dir="${DEFAULT_BACKUP_DIR%/}"
-    [[ "${acct_dir##*/}" =~ ^[Aa]ccount$ ]] || acct_dir="${acct_dir}/account"
-    local acct_cnt=0
+    local acct_dir="${DEFAULT_BACKUP_DIR:-/home/backup}"
+    acct_dir="${acct_dir%/}"
+    case "${acct_dir##*/}" in
+        account|Account|ACCOUNT) ;;
+        *) acct_dir="${acct_dir}/account" ;;
+    esac
+
+    # Pure-Bash snapshot counter (never invokes external 'find' and never fails under pipefail
+    # even if /home/backup/account or a nested subfolder has restricted permissions).
+    local acct_cnt=0 acct_unreadable=0
     if [[ -d "$acct_dir" && ! -L "$acct_dir" ]]; then
-        acct_cnt="$(find "$acct_dir" -mindepth 1 -maxdepth 2 -type f -name 'manifest' ! -path '*/.pending.*' 2>/dev/null | wc -l | awk '{print $1}')"
+        if [[ ! -r "$acct_dir" || ! -x "$acct_dir" ]]; then
+            acct_unreadable=1
+        else
+            local _had_ng=0 _ap _ac
+            shopt -q nullglob && _had_ng=1
+            shopt -s nullglob
+            if [[ -f "$acct_dir/manifest" || -f "$acct_dir/accounts/active_accounts.txt" ]]; then
+                acct_cnt=1
+            else
+                for _ap in "$acct_dir"/*; do
+                    [[ -d "$_ap" && ! -L "$_ap" && "${_ap##*/}" != .pending.* ]] || continue
+                    if [[ -f "$_ap/manifest" || -f "$_ap/accounts/active_accounts.txt" ]]; then
+                        acct_cnt=$((acct_cnt + 1))
+                    elif [[ -r "$_ap" && -x "$_ap" ]]; then
+                        for _ac in "$_ap"/*; do
+                            [[ -d "$_ac" && ! -L "$_ac" && "${_ac##*/}" != .pending.* ]] || continue
+                            if [[ -f "$_ac/manifest" || -f "$_ac/accounts/active_accounts.txt" ]]; then
+                                acct_cnt=$((acct_cnt + 1))
+                            fi
+                        done
+                    fi
+                done
+            fi
+            (( _had_ng == 1 )) || shopt -u nullglob
+        fi
     fi
 
-    if (( ${#job_ids[@]} == 0 && acct_cnt == 0 )); then
+    if (( ${#job_ids[@]} == 0 && acct_cnt == 0 && acct_unreadable == 0 )); then
         zb_warn "No backup jobs or ad-hoc account backups found yet. Create a job in Menu 1, run Menu 2 -> 3, or use Menu 4 (Custom Dir)."
         zb_pause
         return 0
@@ -1158,13 +1193,17 @@ zb_tui_restore_job_wizard() {
             if zb_job_load "${job_ids[$idx]}" >/dev/null 2>&1; then
                 printf '  %2d) %-20s [%-14s | %s]\n' "$((idx + 1))" "$JOB_ID" "$BACKUP_TYPE" "$(zb_job_storage_root)"
             fi
-        )
+        ) || true
         idx=$((idx + 1))
     done
     if (( ${#job_ids[@]} > 1 )); then
         zb_msg "   a) All configured backup jobs"
     fi
-    printf '   u) %-20s [%-14s | %s (%d snapshot(s))]\n' "Ad-hoc Account" "account" "$acct_dir" "$acct_cnt"
+    if (( acct_unreadable == 1 )); then
+        printf '   u) %-20s [%-14s | %s (permission denied)]\n' "Ad-hoc Account" "account" "$acct_dir"
+    else
+        printf '   u) %-20s [%-14s | %s (%d snapshot(s))]\n' "Ad-hoc Account" "account" "$acct_dir" "$acct_cnt"
+    fi
     zb_msg "   0) Back to main menu"
     zb_msg ""
 
@@ -1186,7 +1225,13 @@ zb_tui_restore_job_wizard() {
                 zb_pause
                 return 0
             fi
-            zb_tui_restore_from_catalog "$acct_dir" ""
+            if (( acct_unreadable == 1 )); then
+                zb_warn "Cannot read '$acct_dir' as user '$(id -un 2>/dev/null || printf zimbra)'."
+                zb_warn "Run as root: chown -R ${ZB_ZIMBRA_USER}:${ZB_ZIMBRA_USER} $acct_dir"
+                zb_pause
+                return 0
+            fi
+            zb_tui_restore_from_catalog "$acct_dir" "" || true
             return 0
             ;;
         a|A|all|ALL)
@@ -1210,7 +1255,7 @@ zb_tui_restore_job_wizard() {
             ;;
     esac
 
-    zb_tui_restore_from_catalog "" "$filter_job"
+    zb_tui_restore_from_catalog "" "$filter_job" || true
 }
 
 zb_tui_restore_custom_wizard() {
@@ -1246,7 +1291,7 @@ zb_tui_restore_custom_wizard() {
                     fi
                     zb_info "Saved Custom Restore Dir: $CUSTOM_RESTORE_DIR"
                 fi
-                zb_tui_restore_from_catalog "$CUSTOM_RESTORE_DIR" ""
+                zb_tui_restore_from_catalog "$CUSTOM_RESTORE_DIR" "" || true
                 return 0
                 ;;
             2)
@@ -1259,7 +1304,7 @@ zb_tui_restore_custom_wizard() {
                     zb_pause
                     continue
                 fi
-                zb_tui_restore_from_catalog "$once_dir" ""
+                zb_tui_restore_from_catalog "$once_dir" "" || true
                 return 0
                 ;;
             3)
@@ -1692,8 +1737,9 @@ zb_tui_logs_menu() {
     local -a logs=()
     local f
     while IFS= read -r f; do
-        [[ -n "$f" ]] && logs+=("$f")
-    done < <(ls -1t "$ZB_LOG_DIR"/*.log 2>/dev/null | head -n 15)
+        [[ -n "$f" ]] || continue
+        logs+=("$f")
+    done < <({ ls -1t "$ZB_LOG_DIR"/*.log 2>/dev/null || true; } | head -n 15)
     shopt -u nullglob
 
     if (( ${#logs[@]} == 0 )); then
@@ -1728,7 +1774,8 @@ zb_tui_main() {
     while true; do
         zb_load_settings || true
         local job_cnt=0
-        job_cnt="$(zb_job_list_ids | wc -l | awk '{print $1}')"
+        job_cnt="$({ zb_job_list_ids 2>/dev/null || true; } | wc -l | awk '{print $1}')"
+        [[ "$job_cnt" =~ ^[0-9]+$ ]] || job_cnt=0
         zb_tui_header "MAIN MENU"
         zb_msg "  Job Storage : $DEFAULT_BACKUP_DIR (mount: $REQUIRE_MOUNTPOINT) | Jobs: $job_cnt | Custom Restore: ${CUSTOM_RESTORE_DIR:-(not set)}"
         if (( job_cnt == 0 )); then
@@ -1749,14 +1796,14 @@ zb_tui_main() {
         local ch=""
         read -r -p "Select [0-9]: " ch || return 0
         case "$(zb_trim "$ch")" in
-            1) zb_tui_jobs_menu ;;
-            2) zb_tui_run_backup_menu ;;
-            3) zb_tui_restore_job_wizard ;;
-            4) zb_tui_restore_custom_wizard ;;
-            5) zb_tui_catalog_menu ;;
-            6) zb_tui_settings_menu ;;
-            7) zb_tui_logs_menu ;;
-            8) zb_tui_update_menu ;;
+            1) zb_tui_jobs_menu || true ;;
+            2) zb_tui_run_backup_menu || true ;;
+            3) zb_tui_restore_job_wizard || true ;;
+            4) zb_tui_restore_custom_wizard || true ;;
+            5) zb_tui_catalog_menu || true ;;
+            6) zb_tui_settings_menu || true ;;
+            7) zb_tui_logs_menu || true ;;
+            8) zb_tui_update_menu || true ;;
             9)
                 zb_tui_header "SYSTEM & SAFETY HEALTH CHECK (DOCTOR)"
                 zb_run_doctor || true

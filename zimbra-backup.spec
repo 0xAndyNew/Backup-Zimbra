@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.24
+Version:        0.3.25
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -125,6 +125,10 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.25-1
+- Fix instant TUI exit when pressing Menu 3 under set -Eeuo pipefail by replacing external find pipeline with pure-Bash snapshot counter
+- Detect permission-denied ad-hoc account directory cleanly and harden TUI main menu and restore catalog handlers against unexpected non-zero exits
+
 * Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.24-1
 - Add 'u) Ad-hoc Account' direct restore source inside TUI Menu 3 (Restore Backup Job/Account)
 - Auto-select sole account in single-account snapshots during TUI restore while preserving redirect/mode/dry-run choices

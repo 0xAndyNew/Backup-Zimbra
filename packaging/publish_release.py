@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.24"
+    version = "0.3.25"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -89,6 +89,8 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **TUI Menu 3 Stability & Pure-Bash Snapshot Counting**:
+  - Fixes immediate TUI exit when pressing Menu 3 (`Restore Backup (Job/Acct)`) under `set -Eeuo pipefail` if `/home/backup/account` or any subfolder had restricted permissions for `zimbra` (replaces external `find` pipeline with a zero-fork pure-Bash counter that reports permission hints instead of crashing, and hardens all TUI menu handlers).
 - **Direct Ad-hoc Account Restore inside TUI Menu 3 (`u) Ad-hoc Account`)**:
   - Restore ad-hoc account backups (`/home/backup/account`) directly from Menu 3 in 1 keypress without manually typing the folder path in Menu 4; single-account snapshots auto-select their account while keeping destination-user redirect, conflict mode, and dry-run options.
 - **Interactive Live Account Picker in TUI Menu 2 -> Option 3 (Ad-hoc Account Backup)**:
@@ -103,7 +105,7 @@ def main():
 - **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 9)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **366/366** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **368/368** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`
