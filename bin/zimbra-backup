@@ -138,14 +138,27 @@ zb_print_status() {
 
 zb_tui_root_supervisor() {
     id "$ZB_ZIMBRA_USER" >/dev/null 2>&1 || { zb_err "System user '$ZB_ZIMBRA_USER' not found (install Zimbra first)."; return 1; }
+    local self_abs="$0"
+    if [[ "$self_abs" != /* ]]; then
+        if [[ "$self_abs" == */* ]]; then
+            self_abs="$(cd "$(dirname "$self_abs")" && pwd)/$(basename "$self_abs")"
+        else
+            self_abs="$(command -v "$self_abs" 2>/dev/null || printf '%s' "$ZB_BIN_PATH")"
+        fi
+    fi
     local rc=0
     while true; do
         rc=0
         if command -v runuser >/dev/null 2>&1; then
-            runuser -u "$ZB_ZIMBRA_USER" -- env ZB_ROOT_SUPERVISOR=1 "$0" menu || rc=$?
+            (
+                cd "$ZB_ZIMBRA_HOME" 2>/dev/null || cd /
+                runuser -u "$ZB_ZIMBRA_USER" -- env -u TMPDIR -u XDG_RUNTIME_DIR \
+                    HOME="$ZB_ZIMBRA_HOME" USER="$ZB_ZIMBRA_USER" LOGNAME="$ZB_ZIMBRA_USER" \
+                    ZB_ROOT_SUPERVISOR=1 "$self_abs" menu
+            ) || rc=$?
         else
             local quoted_cmd
-            quoted_cmd="$(printf '%q ' "$0")"
+            quoted_cmd="$(printf '%q ' "$self_abs")"
             su - "$ZB_ZIMBRA_USER" -c "ZB_ROOT_SUPERVISOR=1 ${quoted_cmd}menu" || rc=$?
         fi
         (( rc == ZB_EXIT_UPDATE_REQUESTED )) || return "$rc"
@@ -153,7 +166,7 @@ zb_tui_root_supervisor() {
         if zb_cli_update --yes; then
             zb_info "Relaunching updated zimbra-backup manager..."
             zb_pause
-            exec "$0" menu
+            exec "$self_abs" menu
         fi
         zb_warn "Update did not complete. Returning to current manager."
         zb_pause

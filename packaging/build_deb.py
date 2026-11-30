@@ -15,7 +15,7 @@ import struct
 import tarfile
 import time
 
-VERSION = "0.3.25"
+VERSION = "0.3.26"
 RELEASE = "1"
 DEB_VERSION = f"{VERSION}-{RELEASE}"
 PKG_NAME = "zimbra-backup"
@@ -40,7 +40,7 @@ def make_ar_header(name: str, size: int, mtime: int = BUILD_TIME, mode: int = 0o
 
 def build_control_tar() -> bytes:
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
         # 1. control
         control_content = f"""Package: {PKG_NAME}
 Version: {DEB_VERSION}
@@ -96,7 +96,7 @@ Description: Unified backup and granular restore manager for Zimbra Collaboratio
 
 def build_data_tar() -> bytes:
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
         # Directories
         dirs = [
             ("./usr", 0o755, "root", "root"),

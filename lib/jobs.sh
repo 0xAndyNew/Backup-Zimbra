@@ -85,7 +85,7 @@ zb_job_storage_root() {
     base_leaf="${base##*/}"
     cat_leaf="${cat_dir##*/}"
 
-    if [[ "${base,,}" == *"${cat_dir,,}" || "${base_leaf,,}" == "${cat_leaf,,}" ]]; then
+    if [[ "${base,,}" == *"/${cat_dir,,}" || "${base_leaf,,}" == "${cat_leaf,,}" ]]; then
         printf '%s' "$base"
     elif [[ "$cat_dir" == "incremental/"* && "${base_leaf,,}" == "incremental" ]]; then
         printf '%s/%s' "$base" "${cat_dir#incremental/}"
@@ -177,11 +177,17 @@ zb_job_build_cron_expr() {
 }
 
 zb_job_schedule_human() {
+    local hm=""
+    if [[ "${SCHED_HOUR:-}" =~ ^[0-9]+$ && "${SCHED_MINUTE:-}" =~ ^[0-9]+$ ]]; then
+        hm="$(printf '%02d:%02d' "$((10#$SCHED_HOUR))" "$((10#$SCHED_MINUTE))")"
+    else
+        hm="${SCHED_HOUR:-*}:${SCHED_MINUTE:-*}"
+    fi
     case "$SCHEDULE_KIND" in
         off) printf 'Manual only (no cron)' ;;
-        daily) printf 'Daily at %02d:%02d (%s)' "$SCHED_HOUR" "$SCHED_MINUTE" "$CRON_EXPR" ;;
-        weekly) printf 'Weekly [DOW=%s] at %02d:%02d (%s)' "$SCHED_DOW" "$SCHED_HOUR" "$SCHED_MINUTE" "$CRON_EXPR" ;;
-        monthly) printf 'Calendar [Day=%s Month=%s] at %02d:%02d (%s)' "$SCHED_DOM" "$SCHED_MONTH" "$SCHED_HOUR" "$SCHED_MINUTE" "$CRON_EXPR" ;;
+        daily) printf 'Daily at %s (%s)' "$hm" "$CRON_EXPR" ;;
+        weekly) printf 'Weekly [DOW=%s] at %s (%s)' "$SCHED_DOW" "$hm" "$CRON_EXPR" ;;
+        monthly) printf 'Calendar [Day=%s Month=%s] at %s (%s)' "$SCHED_DOM" "$SCHED_MONTH" "$hm" "$CRON_EXPR" ;;
         custom) printf 'Custom cron (%s)' "$CRON_EXPR" ;;
         *) printf '%s' "$CRON_EXPR" ;;
     esac
@@ -382,12 +388,27 @@ zb_cron_sync() (
         fi
     fi
 
-    local cur_cron stripped new_cron orig_zm new_zm
-    cur_cron="$(mktemp "$ZB_RUN_DIR/.cron_cur.XXXXXX")" || return 1
-    stripped="$(mktemp "$ZB_RUN_DIR/.cron_strip.XXXXXX")" || { rm -f -- "$cur_cron"; return 1; }
-    new_cron="$(mktemp "$ZB_RUN_DIR/.cron_new.XXXXXX")" || { rm -f -- "$cur_cron" "$stripped"; return 1; }
+    local cur_cron="" err_cron="" stripped="" new_cron="" orig_zm="" new_zm=""
+    _zb_cron_cleanup() {
+        rm -f -- "${cur_cron:-}" "${err_cron:-}" "${stripped:-}" "${new_cron:-}" "${orig_zm:-}" "${new_zm:-}" 2>/dev/null || true
+    }
+    trap _zb_cron_cleanup EXIT
 
-    crontab -l > "$cur_cron" 2>/dev/null || : > "$cur_cron"
+    cur_cron="$(mktemp "$ZB_RUN_DIR/.cron_cur.XXXXXX")" || return 1
+    err_cron="$(mktemp "$ZB_RUN_DIR/.cron_err.XXXXXX")" || return 1
+    stripped="$(mktemp "$ZB_RUN_DIR/.cron_strip.XXXXXX")" || return 1
+    new_cron="$(mktemp "$ZB_RUN_DIR/.cron_new.XXXXXX")" || return 1
+
+    local cron_l_rc=0
+    crontab -l > "$cur_cron" 2>"$err_cron" || cron_l_rc=$?
+    if (( cron_l_rc != 0 )); then
+        if grep -Eiq 'no crontab for ' "$err_cron" && [[ ! -s "$cur_cron" ]]; then
+            : > "$cur_cron"
+        else
+            zb_err "Failed to read existing crontab for '$ZB_ZIMBRA_USER' (rc=$cron_l_rc): $(head -n 2 "$err_cron" | tr '\r\n' ' '). Aborting crontab sync to protect Zimbra entries."
+            return 1
+        fi
+    fi
 
     # Verify managed markers are balanced and never enclose any Zimbra system cron line
     if awk '
@@ -452,23 +473,19 @@ zb_cron_sync() (
     fi
 
     # Hard safety invariant: Zimbra system cron entries must remain 100% byte-for-byte identical
-    orig_zm="$(mktemp "$ZB_RUN_DIR/.cron_ozm.XXXXXX")" || { rm -f -- "$cur_cron" "$stripped" "$new_cron"; return 1; }
-    new_zm="$(mktemp "$ZB_RUN_DIR/.cron_nzm.XXXXXX")" || { rm -f -- "$cur_cron" "$stripped" "$new_cron" "$orig_zm"; return 1; }
+    orig_zm="$(mktemp "$ZB_RUN_DIR/.cron_ozm.XXXXXX")" || return 1
+    new_zm="$(mktemp "$ZB_RUN_DIR/.cron_nzm.XXXXXX")" || return 1
     grep -E 'ZIMBRASTART|ZIMBRAEND|/opt/zimbra' "$cur_cron" > "$orig_zm" || true
     grep -E 'ZIMBRASTART|ZIMBRAEND|/opt/zimbra' "$new_cron" > "$new_zm" || true
     if ! cmp -s "$orig_zm" "$new_zm"; then
-        rm -f -- "$cur_cron" "$stripped" "$new_cron" "$orig_zm" "$new_zm"
         zb_err "Aborting crontab update to protect Zimbra system cron entries."
         return 1
     fi
-    rm -f -- "$orig_zm" "$new_zm"
 
     crontab "$new_cron" || {
-        rm -f -- "$cur_cron" "$stripped" "$new_cron"
         zb_err "Failed to update crontab for user '$ZB_ZIMBRA_USER'."
         return 1
     }
-    rm -f -- "$cur_cron" "$stripped" "$new_cron"
     return 0
 )
 
@@ -492,7 +509,8 @@ zb_job_print_summary_table() (
     local -a ids=()
     local jid
     while IFS= read -r jid; do
-        [[ -n "$jid" ]] && ids+=("$jid")
+        [[ -n "$jid" ]] || continue
+        ids+=("$jid")
     done < <(zb_job_list_ids)
 
     if (( ${#ids[@]} == 0 )); then
@@ -565,42 +583,51 @@ zb_cli_init() {
     local create_dir="no"
     while (( $# > 0 )); do
         case "$1" in
-            --backup-dir) DEFAULT_BACKUP_DIR="$(zb_normalize_dir_input "${2-}")"; shift 2 ;;
+            --backup-dir) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; DEFAULT_BACKUP_DIR="$(zb_normalize_dir_input "$2")"; shift 2 ;;
             --restore-dir)
-                if [[ "${2-}" == "none" || "${2-}" == "-" ]]; then
+                [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }
+                if [[ "$2" == "none" || "$2" == "-" ]]; then
                     CUSTOM_RESTORE_DIR=""
                 else
-                    CUSTOM_RESTORE_DIR="$(zb_normalize_dir_input "${2-}")"
+                    CUSTOM_RESTORE_DIR="$(zb_normalize_dir_input "$2")"
                 fi
                 shift 2
                 ;;
-            --require-mount) REQUIRE_MOUNTPOINT="${2-}"; shift 2 ;;
-            --disk-warn) DISK_WARN_PERCENT="${2-}"; shift 2 ;;
-            --disk-min-mb) DISK_MIN_FREE_MB="${2-}"; shift 2 ;;
-            --host-label) HOST_LABEL="${2-}"; shift 2 ;;
-            --telegram-enabled) TELEGRAM_ENABLED="${2-}"; shift 2 ;;
-            --telegram-token) TELEGRAM_TOKEN="${2-}"; shift 2 ;;
-            --telegram-chat|--telegram-chat-id) TELEGRAM_CHAT_ID="${2-}"; shift 2 ;;
-            --telegram-thread|--telegram-thread-id) TELEGRAM_THREAD_ID="${2-}"; shift 2 ;;
-            --email-enabled) EMAIL_ALERT_ENABLED="${2-}"; shift 2 ;;
-            --email-to) EMAIL_ALERT_TO="${2-}"; shift 2 ;;
-            --email-level) EMAIL_ALERT_LEVEL="${2-}"; shift 2 ;;
-            --ftp-enabled) FTP_ENABLED="${2-}"; shift 2 ;;
-            --ftp-protocol) FTP_PROTOCOL="${2-}"; shift 2 ;;
-            --ftp-host) FTP_HOST="${2-}"; shift 2 ;;
-            --ftp-port) FTP_PORT="${2-}"; shift 2 ;;
-            --ftp-user) FTP_USER="${2-}"; shift 2 ;;
-            --ftp-password|--ftp-pass) FTP_PASSWORD="${2-}"; shift 2 ;;
-            --ftp-dir|--ftp-remote-dir) FTP_REMOTE_DIR="${2-}"; shift 2 ;;
-            --ftp-ssl) FTP_SSL="${2-}"; shift 2 ;;
-            --create-dir) create_dir="yes"; shift ;;
+            --require-mount) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; REQUIRE_MOUNTPOINT="$2"; shift 2 ;;
+            --disk-warn) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; DISK_WARN_PERCENT="$2"; shift 2 ;;
+            --disk-min-mb) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; DISK_MIN_FREE_MB="$2"; shift 2 ;;
+            --host-label) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; HOST_LABEL="$2"; shift 2 ;;
+            --telegram-enabled) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; TELEGRAM_ENABLED="$2"; shift 2 ;;
+            --telegram-token) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; TELEGRAM_TOKEN="$2"; shift 2 ;;
+            --telegram-chat|--telegram-chat-id) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; TELEGRAM_CHAT_ID="$2"; shift 2 ;;
+            --telegram-thread|--telegram-thread-id) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; TELEGRAM_THREAD_ID="$2"; shift 2 ;;
+            --email-enabled) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; EMAIL_ALERT_ENABLED="$2"; shift 2 ;;
+            --email-to) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; EMAIL_ALERT_TO="$2"; shift 2 ;;
+            --email-level) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; EMAIL_ALERT_LEVEL="$2"; shift 2 ;;
+            --ftp-enabled) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_ENABLED="$2"; shift 2 ;;
+            --ftp-protocol) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_PROTOCOL="$2"; shift 2 ;;
+            --ftp-host) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_HOST="$2"; shift 2 ;;
+            --ftp-port) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_PORT="$2"; shift 2 ;;
+            --ftp-user) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_USER="$2"; shift 2 ;;
+            --ftp-password|--ftp-pass) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_PASSWORD="$2"; shift 2 ;;
+            --ftp-dir|--ftp-remote-dir) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_REMOTE_DIR="$2"; shift 2 ;;
+            --ftp-ssl) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_SSL="$2"; shift 2 ;;
+            --create-dir)
+                if [[ "${2-}" == "yes" || "${2-}" == "no" ]]; then
+                    create_dir="$2"
+                    shift 2
+                else
+                    create_dir="yes"
+                    shift
+                fi
+                ;;
             *) zb_err "Unknown init option: $1"; return 1 ;;
         esac
     done
 
     zb_validate_settings || return 1
     if [[ "$create_dir" == "yes" && "$REQUIRE_MOUNTPOINT" == "no" ]]; then
-        mkdir -p -m 700 -- "$DEFAULT_BACKUP_DIR" || true
+        zb_mkdir_secure "$DEFAULT_BACKUP_DIR" || true
     fi
     if [[ -d "$DEFAULT_BACKUP_DIR" ]]; then
         zb_check_backup_dir "$DEFAULT_BACKUP_DIR" "$REQUIRE_MOUNTPOINT" "no" || return 1
@@ -617,41 +644,42 @@ zb_parse_job_flags() {
     ZB_PARALLEL_EXPLICIT=0
     while (( $# > 0 )); do
         case "$1" in
-            --name) JOB_NAME="${2-}"; shift 2 ;;
-            --enabled) ENABLED="${2-}"; shift 2 ;;
-            --type) BACKUP_TYPE="${2-}"; shift 2 ;;
+            --name) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; JOB_NAME="$2"; shift 2 ;;
+            --enabled) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; ENABLED="$2"; shift 2 ;;
+            --type) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; BACKUP_TYPE="$2"; shift 2 ;;
             --target-dir)
-                if [[ "${2-}" == "default" || "${2-}" == "-" ]]; then
+                [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }
+                if [[ "$2" == "default" || "$2" == "-" ]]; then
                     TARGET_DIR=""
                 else
-                    TARGET_DIR="$(zb_normalize_dir_input "${2-}")"
+                    TARGET_DIR="$(zb_normalize_dir_input "$2")"
                 fi
                 shift 2
                 ;;
-            --require-mount) JOB_REQUIRE_MOUNT="${2-}"; shift 2 ;;
-            --scope) SCOPE_MODE="${2-}"; shift 2 ;;
-            --scope-values) SCOPE_VALUES="${2-}"; shift 2 ;;
-            --schedule) SCHEDULE_KIND="${2-}"; shift 2 ;;
-            --minute) SCHED_MINUTE="${2-}"; shift 2 ;;
-            --hour) SCHED_HOUR="${2-}"; shift 2 ;;
-            --dom) SCHED_DOM="${2-}"; shift 2 ;;
-            --month) SCHED_MONTH="${2-}"; shift 2 ;;
-            --dow) SCHED_DOW="${2-}"; shift 2 ;;
-            --cron-expr) SCHEDULE_KIND="custom"; CRON_EXPR="${2-}"; shift 2 ;;
-            --full-cycle) FULL_CYCLE_MODE="${2-}"; shift 2 ;;
-            --full-cycle-value) FULL_CYCLE_VALUE="${2-}"; shift 2 ;;
-            --keep) KEEP_COUNT="${2-}"; ZB_KEEP_EXPLICIT=1; shift 2 ;;
-            --prune-timing) PRUNE_TIMING="${2-}"; shift 2 ;;
-            --parallel) PARALLEL_JOBS="${2-}"; ZB_PARALLEL_EXPLICIT=1; shift 2 ;;
-            --ftp-upload) FTP_UPLOAD="${2-}"; shift 2 ;;
-            --ftp-protocol) FTP_PROTOCOL="${2-}"; shift 2 ;;
-            --ftp-host) FTP_HOST="${2-}"; shift 2 ;;
-            --ftp-port) FTP_PORT="${2-}"; shift 2 ;;
-            --ftp-user) FTP_USER="${2-}"; shift 2 ;;
-            --ftp-password|--ftp-pass) FTP_PASSWORD="${2-}"; shift 2 ;;
-            --ftp-dir|--ftp-remote-dir) FTP_REMOTE_DIR="${2-}"; shift 2 ;;
-            --ftp-ssl) FTP_SSL="${2-}"; shift 2 ;;
-            --ftp-keep|--ftp-keep-count) FTP_KEEP_COUNT="${2-}"; shift 2 ;;
+            --require-mount) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; JOB_REQUIRE_MOUNT="$2"; shift 2 ;;
+            --scope) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; SCOPE_MODE="$2"; shift 2 ;;
+            --scope-values) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; SCOPE_VALUES="$2"; shift 2 ;;
+            --schedule) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; SCHEDULE_KIND="$2"; shift 2 ;;
+            --minute) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; SCHED_MINUTE="$2"; shift 2 ;;
+            --hour) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; SCHED_HOUR="$2"; shift 2 ;;
+            --dom) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; SCHED_DOM="$2"; shift 2 ;;
+            --month) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; SCHED_MONTH="$2"; shift 2 ;;
+            --dow) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; SCHED_DOW="$2"; shift 2 ;;
+            --cron-expr) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; SCHEDULE_KIND="custom"; CRON_EXPR="$2"; shift 2 ;;
+            --full-cycle) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FULL_CYCLE_MODE="$2"; shift 2 ;;
+            --full-cycle-value) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FULL_CYCLE_VALUE="$2"; shift 2 ;;
+            --keep) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; KEEP_COUNT="$2"; ZB_KEEP_EXPLICIT=1; shift 2 ;;
+            --prune-timing) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; PRUNE_TIMING="$2"; shift 2 ;;
+            --parallel) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; PARALLEL_JOBS="$2"; ZB_PARALLEL_EXPLICIT=1; shift 2 ;;
+            --ftp-upload) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_UPLOAD="$2"; shift 2 ;;
+            --ftp-protocol) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_PROTOCOL="$2"; shift 2 ;;
+            --ftp-host) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_HOST="$2"; shift 2 ;;
+            --ftp-port) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_PORT="$2"; shift 2 ;;
+            --ftp-user) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_USER="$2"; shift 2 ;;
+            --ftp-password|--ftp-pass) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_PASSWORD="$2"; shift 2 ;;
+            --ftp-dir|--ftp-remote-dir) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_REMOTE_DIR="$2"; shift 2 ;;
+            --ftp-ssl) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_SSL="$2"; shift 2 ;;
+            --ftp-keep|--ftp-keep-count) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_KEEP_COUNT="$2"; shift 2 ;;
             *) zb_err "Unknown job option: $1"; return 1 ;;
         esac
     done
@@ -742,7 +770,7 @@ zb_cli_job() {
             if [[ "$confirm" != "--yes" ]]; then
                 if [[ -t 0 ]]; then
                     local ans=""
-                    read -r -p "Delete job configuration '$del_id' (existing backup data on disk is kept)? [y/N]: " ans
+                    read -r -p "Delete job configuration '$del_id' (existing backup data on disk is kept)? [y/N]: " ans || ans=""
                     [[ "$ans" =~ ^[Yy]$ ]] || { zb_info "Canceled."; return 0; }
                 else
                     zb_err "Refusing to delete job '$del_id' in non-interactive shell without '--yes'."

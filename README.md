@@ -1,4 +1,4 @@
-# Zimbra Backup & Restore (`zimbra-backup` v0.3.25)
+# Zimbra Backup & Restore (`zimbra-backup` v0.3.26)
 
 [![Release](https://img.shields.io/github/v/release/0xAndyNew/Backup-Zimbra?color=brightgreen&label=Release)](https://github.com/0xAndyNew/Backup-Zimbra/releases)
 [![CI](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml)
@@ -8,7 +8,7 @@
 [![Packages](https://img.shields.io/badge/Packages-RPM_%7C_DEB-success.svg)]()
 [![Bash](https://img.shields.io/badge/Bash-4.2%2B-lightgrey.svg)]()
 [![Encoding](https://img.shields.io/badge/Encoding-100%25_Pure_7--bit_ASCII-brightgreen.svg)]()
-[![Tests](https://img.shields.io/badge/Tests-368%2F368_Passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-373%2F373_Passing-brightgreen.svg)]()
 
 > 🌐 **[English Documentation](README_EN.md)** | **[Tài liệu Tiếng Việt](README.md)** | **[Hướng dẫn sử dụng chi tiết từng bước](HUONG_DAN_SU_DUNG.md)**
 
@@ -22,13 +22,13 @@ Bộ công cụ đóng gói `.rpm` và `.deb` hợp nhất chuyên nghiệp dàn
 
 ### 1. Trên RHEL / CentOS / Rocky Linux / AlmaLinux (7, 8, 9):
 ```bash
-curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.25/zimbra-backup-0.3.25-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
+curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.26/zimbra-backup-0.3.26-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
 ```
 *(Cài đặt trực tiếp gói đơn qua `rpm -Uvh`, hoàn toàn không động tới repo hệ điều hành hay bất kỳ lệnh cập nhật hệ thống nào).*
 
 ### 2. Trên Ubuntu 18.04 / 20.04 / 22.04 LTS (Debian):
 ```bash
-curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.25/zimbra-backup_0.3.25-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
+curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.26/zimbra-backup_0.3.26-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
 ```
 *(Tuyệt đối không chạy `apt update` hay cập nhật hệ điều hành trên máy chủ Zimbra; từ v0.3.18 gói DEB chỉ phụ thuộc `mawk | gawk` có sẵn mặc định trên Ubuntu nên `dpkg -i` cài thành công ngay không cần `apt`).*
 
@@ -65,7 +65,7 @@ sudo dpkg -P zimbra-backup
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.25) - mail.domain.com
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.26) - mail.domain.com
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -88,7 +88,7 @@ Select [0-9]:
 
 ## 📊 Bảng so sánh tính năng vượt trội
 
-| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.25 |
+| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.26 |
 |---|:---:|:---:|:---:|
 | **Chi phí bản quyền** | Miễn phí | Rất đắt đỏ theo năm | **100% Miễn phí & Open Source (MIT)** |
 | **Gói cài đặt chuẩn OS** | ❌ Không có (file rời) | Có | **✅ Đầy đủ gói RPM & DEB** |
@@ -110,7 +110,7 @@ Select [0-9]:
 
 ---
 
-## 🌟 Điểm nổi bật trong phiên bản v0.3.25
+## 🌟 Điểm nổi bật trong phiên bản v0.3.26
 
 1. **Sao Lưu & Khôi Phục Tài Khoản Lẻ 1 Chạm (`Menu 2 -> 3` & `Menu 3 -> u`)**:
    - **Backup lẻ (`Menu 2 -> 3`)**: Bấm **Enter** xổ toàn bộ danh sách tài khoản trên Zimbra (tự loại bỏ tài khoản hệ thống & DL), lọc theo từ khóa/domain, chọn bằng số hoặc dải số (`1,3,5` hoặc `1-3`).

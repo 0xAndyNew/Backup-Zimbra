@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build zimbra-backup RPM package for v0.3.25."""
+"""Build zimbra-backup RPM package for v0.3.26."""
 
 import gzip
 import hashlib
@@ -9,7 +9,7 @@ import struct
 import subprocess
 import time
 
-VERSION = "0.3.25"
+VERSION = "0.3.26"
 RELEASE = "1"
 RPM_FILENAME = f"zimbra-backup-{VERSION}-{RELEASE}.noarch.rpm"
 BUILD_TIME = 1730635200  # 2026-11-03 12:00:00 UTC (reproducible build)
@@ -18,6 +18,7 @@ BUILD_TIME = 1730635200  # 2026-11-03 12:00:00 UTC (reproducible build)
 RPM_FILE_MAP = [
     ("./etc/logrotate.d/zimbra-backup", "packaging/zimbra-backup.logrotate", 0o100644, "root", "root"),
     ("./usr/bin/zimbra-backup", "bin/zimbra-backup", 0o100755, "root", "root"),
+    ("./usr/libexec/zimbra-backup", None, 0o40755, "root", "root"),
     ("./usr/libexec/zimbra-backup/backup.sh", "lib/backup.sh", 0o100644, "root", "root"),
     ("./usr/libexec/zimbra-backup/common.sh", "lib/common.sh", 0o100644, "root", "root"),
     ("./usr/libexec/zimbra-backup/jobs.sh", "lib/jobs.sh", 0o100644, "root", "root"),
@@ -315,6 +316,16 @@ def main():
     main_dict[1006] = (4, [now]) # BUILDTIME
     if 5092 in main_dict:
         main_dict[5092] = (8, [hashlib.sha256(cpio_gz).hexdigest()]) # PAYLOADDIGEST
+    if 1049 in main_dict and "diffutils" not in main_dict[1049][1]:
+        req_names = list(main_dict[1049][1])
+        req_flags = list(main_dict[1048][1]) if 1048 in main_dict else [0] * len(req_names)
+        req_vers = list(main_dict[1050][1]) if 1050 in main_dict else [""] * len(req_names)
+        req_names.append("diffutils")
+        req_flags.append(0)
+        req_vers.append("")
+        main_dict[1049] = (8, req_names)
+        main_dict[1048] = (4, req_flags)
+        main_dict[1050] = (8, req_vers)
 
     # Update PREIN, PREUN, POSTUN scripts with current packaging files
     with open("packaging/preinstall.sh", "r", encoding="utf-8") as f:
@@ -326,13 +337,13 @@ def main():
 
     print(f"[+] Serializing main RPM header...")
     main_header_bytes = serialize_header(main_dict, is_sig=False)
-    # 8-byte padding after main header if needed
-    main_pad = (8 - (len(main_header_bytes) % 8)) % 8
 
-    # Calculate hashes for signature header
+    # Calculate hashes for signature header.
+    # RPM v4 format: ONLY the signature header is padded to an 8-byte boundary;
+    # the compressed payload starts immediately after main_header_bytes (NO padding).
     main_sha1 = hashlib.sha1(main_header_bytes).hexdigest()
     main_sha256 = hashlib.sha256(main_header_bytes).hexdigest()
-    body_bytes = main_header_bytes + (b'\x00' * main_pad) + cpio_gz
+    body_bytes = main_header_bytes + cpio_gz
     pkg_md5 = hashlib.md5(body_bytes).digest()
 
     # Build signature header
@@ -361,11 +372,23 @@ def main():
         f.write(sig_header_bytes)
         f.write(b'\x00' * sig_pad)
         f.write(main_header_bytes)
-        f.write(b'\x00' * main_pad)
         f.write(cpio_gz)
 
-    rpm_size = os.path.getsize(RPM_FILENAME)
-    rpm_sha256 = hashlib.sha256(open(RPM_FILENAME, "rb").read()).hexdigest()
+    # Self-verify RPM structural integrity (gzip magic & PAYLOADDIGEST at exact main header end)
+    built_data = open(RPM_FILENAME, "rb").read()
+    _, _, _, s_end_padded = parse_header(built_data, 96)
+    _, m_doff, m_ndata, _ = parse_header(built_data, s_end_padded)
+    m_end = m_doff + m_ndata
+    payload_slice = built_data[m_end:]
+    if payload_slice[:2] != b'\x1f\x8b':
+        raise RuntimeError(f"RPM self-check FAILED: expected gzip magic at offset {m_end}, got {payload_slice[:4].hex()}")
+    expected_pdig = hashlib.sha256(cpio_gz).hexdigest()
+    actual_pdig = hashlib.sha256(payload_slice).hexdigest()
+    if actual_pdig != expected_pdig:
+        raise RuntimeError(f"RPM self-check FAILED: payload SHA-256 mismatch ({actual_pdig} != {expected_pdig})")
+
+    rpm_size = len(built_data)
+    rpm_sha256 = hashlib.sha256(built_data).hexdigest()
     print(f"[OK] Successfully built {RPM_FILENAME} ({rpm_size} bytes)")
     print(f"     SHA-256: {rpm_sha256}")
 

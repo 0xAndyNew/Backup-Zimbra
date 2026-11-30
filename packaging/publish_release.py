@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.25"
+    version = "0.3.26"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -89,6 +89,11 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **Full Production Security, Integrity & Reliability Audit (`v{version}`)**:
+  - **RPM Packaging & Uninstall Security**: Fixes RPM v4 payload alignment (`build_rpm.py` removes bogus padding after main header + adds self-check), adds `diffutils` dependency, switches `.deb` tar archives to GNU format, and hardens `%preun`/`%postun` against symlink/race issues (`/tmp` temp dir, read-only `flock`, `find -delete`, balanced cron checks).
+  - **Backup Integrity & Self-Healing**: Runs `gzip -t` before checking empty incremental archives (corrupted `<1024`-byte responses can no longer masquerade as `.empty`), verifies every parallel worker completion marker (OOM/signal aborts fail cleanly instead of destroying FFI/SFB archives), repairs self-healing Full promotion for `failed_accounts.txt` + FFI post-prune path tracking, and safely terminates descendant worker process trees.
+  - **Restore Safety & Ubuntu `mawk 1.3.3` Compatibility**: Replaces `[[:space:]]` with `[ \t]` across `awk` scripts (fixing Ubuntu 18.04 SHA-256 restore verification & `--only mailbox` activation), enforces fail-closed SHA-256 & unbroken incremental restore chains, fixes `--mode reset` per-account tracking across multi-step chains, and catches silent `zmprov -f` errors.
+  - **CLI, TUI & Notification Hardening**: Fixes `curl -w '%{http_code}'` (`000000` fallback bug), octal `08`/`09` crashes in selectors, `SIGPIPE` in large-account restore previews/logs, `runuser` CWD/env cleanup, lock FD 9 isolation in `tee`, crontab sync protection on `ENOSPC`, SMTP header injection & FQDN `From:` checks, and Telegram 4096-char truncation + `text@file` privacy.
 - **TUI Menu 3 Stability & Pure-Bash Snapshot Counting**:
   - Fixes immediate TUI exit when pressing Menu 3 (`Restore Backup (Job/Acct)`) under `set -Eeuo pipefail` if `/home/backup/account` or any subfolder had restricted permissions for `zimbra` (replaces external `find` pipeline with a zero-fork pure-Bash counter that reports permission hints instead of crashing, and hardens all TUI menu handlers).
 - **Direct Ad-hoc Account Restore inside TUI Menu 3 (`u) Ad-hoc Account`)**:
@@ -105,7 +110,7 @@ def main():
 - **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 9)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **368/368** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **373/373** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`

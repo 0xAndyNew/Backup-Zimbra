@@ -2,7 +2,7 @@
 # Core utilities, configuration parser, privilege switching, locking, and storage guards.
 # Compatible with Bash 4.2+ (CentOS/RHEL 7, 8, 9).
 
-ZB_VERSION="0.3.25"
+ZB_VERSION="0.3.26"
 ZB_PKG_RELEASE="1"
 ZB_STATE_DIR="${ZB_STATE_DIR:-/var/lib/zimbra-backup}"
 ZB_SETTINGS_FILE="$ZB_STATE_DIR/settings.conf"
@@ -134,12 +134,12 @@ zb_ensure_utf8_ctype() {
     if command -v locale >/dev/null 2>&1; then
         local avail pick=""
         avail="$(locale -a 2>/dev/null || true)"
-        if printf '%s\n' "$avail" | grep -Eixq 'C\.utf-?8'; then
+        if grep -Eixq 'C\.utf-?8' <<< "$avail"; then
             pick="C.UTF-8"
-        elif printf '%s\n' "$avail" | grep -Eixq 'en_US\.utf-?8'; then
+        elif grep -Eixq 'en_US\.utf-?8' <<< "$avail"; then
             pick="en_US.UTF-8"
         else
-            pick="$(printf '%s\n' "$avail" | grep -Ei '\.utf-?8$' | head -n 1 || true)"
+            pick="$({ grep -Ei '\.utf-?8$' <<< "$avail" || true; } | head -n 1 || true)"
         fi
         if [[ -n "$pick" ]]; then
             export LC_CTYPE="$pick"
@@ -183,11 +183,22 @@ zb_require_zimbra() {
     fi
     if (( EUID == 0 )); then
         id "$ZB_ZIMBRA_USER" >/dev/null 2>&1 || { zb_err "System user '$ZB_ZIMBRA_USER' not found (install Zimbra first)."; return 1; }
+        local self_abs="$0"
+        if [[ "$self_abs" != /* ]]; then
+            if [[ "$self_abs" == */* ]]; then
+                self_abs="$(cd "$(dirname "$self_abs")" && pwd)/$(basename "$self_abs")"
+            else
+                self_abs="$(command -v "$self_abs" 2>/dev/null || printf '%s' "$ZB_BIN_PATH")"
+            fi
+        fi
+        cd "$ZB_ZIMBRA_HOME" 2>/dev/null || cd /
         if command -v runuser >/dev/null 2>&1; then
-            exec runuser -u "$ZB_ZIMBRA_USER" -- "$0" "$@"
+            exec runuser -u "$ZB_ZIMBRA_USER" -- env -u TMPDIR -u XDG_RUNTIME_DIR \
+                HOME="$ZB_ZIMBRA_HOME" USER="$ZB_ZIMBRA_USER" LOGNAME="$ZB_ZIMBRA_USER" \
+                "$self_abs" "$@"
         else
             local quoted_cmd
-            quoted_cmd="$(printf '%q ' "$0" "$@")"
+            quoted_cmd="$(printf '%q ' "$self_abs" "$@")"
             exec su - "$ZB_ZIMBRA_USER" -c "$quoted_cmd"
         fi
     fi
@@ -301,6 +312,7 @@ zb_valid_domain() {
 zb_valid_cron_field() {
     local field="${1-}" min_v="${2:-0}" max_v="${3:-59}"
     [[ -n "$field" && "$field" =~ ^[0-9*,/-]+$ ]] || return 1
+    [[ "$field" != ,* && "$field" != *, && "$field" != *,,* ]] || return 1
     local part base step lo hi
     local -a parts=()
     IFS=',' read -r -a parts <<< "$field"
@@ -377,7 +389,7 @@ zb_validate_settings() {
     fi
     [[ "$REQUIRE_MOUNTPOINT" == "yes" || "$REQUIRE_MOUNTPOINT" == "no" ]] || { zb_err "REQUIRE_MOUNTPOINT must be yes or no"; return 1; }
     [[ "$DISK_WARN_PERCENT" =~ ^([1-9]|[1-9][0-9])$ ]] || { zb_err "DISK_WARN_PERCENT must be between 1 and 99"; return 1; }
-    [[ "$DISK_MIN_FREE_MB" =~ ^[0-9]{1,8}$ ]] || { zb_err "Invalid DISK_MIN_FREE_MB value"; return 1; }
+    [[ "$DISK_MIN_FREE_MB" =~ ^(0|[1-9][0-9]{0,7})$ ]] || { zb_err "Invalid DISK_MIN_FREE_MB value"; return 1; }
     [[ "$TELEGRAM_ENABLED" == "yes" || "$TELEGRAM_ENABLED" == "no" ]] || { zb_err "TELEGRAM_ENABLED must be yes or no"; return 1; }
     [[ "$TELEGRAM_TOKEN" =~ ^[A-Za-z0-9_:-]*$ ]] || { zb_err "TELEGRAM_TOKEN contains invalid characters"; return 1; }
     [[ "$TELEGRAM_CHAT_ID" =~ ^-?[0-9]*$ ]] || { zb_err "Invalid TELEGRAM_CHAT_ID"; return 1; }
@@ -548,40 +560,51 @@ zb_check_disk_space() {
     if [[ -d "$ZB_ZIMBRA_HOME/store" ]] && zb_same_filesystem "$dir" "$ZB_ZIMBRA_HOME"; then
         local safe_floor="${ZB_ZIMBRA_MIN_FREE_MB:-2048}"
         if [[ "$total_mb" =~ ^[0-9]+$ && "$min_mb" =~ ^[0-9]+$ && "$safe_floor" =~ ^[0-9]+$ ]]; then
-            if (( total_mb >= 20480 && min_mb < safe_floor )); then
+            if (( 10#$total_mb >= 20480 && 10#$min_mb < 10#$safe_floor )); then
                 min_mb="$safe_floor"
             fi
         fi
     fi
 
-    if [[ "$used_pct" =~ ^[0-9]+$ ]] && (( used_pct >= warn_pct )); then
+    if [[ "$used_pct" =~ ^[0-9]+$ && "$warn_pct" =~ ^[0-9]+$ ]] && (( 10#$used_pct >= 10#$warn_pct )); then
         zb_log "WARNING: Filesystem for '$dir' is ${used_pct}% full (warning threshold: ${warn_pct}%)."
     fi
-    if [[ "$avail_mb" =~ ^[0-9]+$ && "$min_mb" =~ ^[0-9]+$ ]] && (( avail_mb < min_mb )); then
-        zb_err "Insufficient free disk space on '$dir': ${avail_mb} MB available (minimum required: ${min_mb} MB)."
+    if [[ "$avail_mb" =~ ^[0-9]+$ && "$min_mb" =~ ^[0-9]+$ ]] && (( 10#$avail_mb < 10#$min_mb )); then
+        zb_err "Insufficient free disk space on '$dir': ${avail_mb} MB available (minimum required: $((10#$min_mb)) MB)."
         return 1
     fi
     return 0
 }
 
-# Remove transient helper/marker files in $ZB_RUN_DIR when the exclusive operation.lock holder exits.
+# Remove transient helper/marker files & dirs in $ZB_RUN_DIR when the exclusive operation.lock holder exits.
 zb_cleanup_run_dir_temps() {
     [[ -d "$ZB_RUN_DIR" && ! -L "$ZB_RUN_DIR" ]] || return 0
     if (( ZB_LOCK_ACQUIRED == 1 )); then
-        rm -f -- \
+        rm -rf -- \
             "$ZB_RUN_DIR"/.cf_* \
             "$ZB_RUN_DIR"/.jvm_worker.lock \
             "$ZB_RUN_DIR"/.soap_* \
             "$ZB_RUN_DIR"/.uauth.* \
             "$ZB_RUN_DIR"/.uimport.* \
             "$ZB_RUN_DIR"/.zm_auth* \
+            "$ZB_RUN_DIR"/.zmsoap_auth_err.* \
+            "$ZB_RUN_DIR"/.zmprov_ga_out.* \
             "$ZB_RUN_DIR"/.zmm_err* \
             "$ZB_RUN_DIR"/.zmp_* \
             "$ZB_RUN_DIR"/.fc_* \
             "$ZB_RUN_DIR"/.ftp_* \
             "$ZB_RUN_DIR"/.tg_curl.* \
+            "$ZB_RUN_DIR"/.tg_msg.* \
             "$ZB_RUN_DIR"/.verify_sha* \
-            "$ZB_RUN_DIR"/.cat_sort.* 2>/dev/null || true
+            "$ZB_RUN_DIR"/.cat_sort.* \
+            "$ZB_RUN_DIR"/.cron_* \
+            "$ZB_RUN_DIR"/.ldif_* \
+            "$ZB_RUN_DIR"/.dl_mem.* \
+            "$ZB_RUN_DIR"/.gsig* \
+            "$ZB_RUN_DIR"/.acc_raw.* \
+            "$ZB_RUN_DIR"/.workers_fail.* \
+            "$ZB_RUN_DIR"/.synth_fail.* \
+            "$ZB_RUN_DIR"/.deferred_status.* 2>/dev/null || true
     fi
     return 0
 }
@@ -609,8 +632,13 @@ zb_start_run_log() {
     chmod 600 "$ZB_CURRENT_LOG"
     exec 7>&1 8>&2
     ZB_LOG_ACTIVE=1
-    exec > >(tee -a "$ZB_CURRENT_LOG")
-    ZB_LOG_TEE_PID="${!:-}"
+    # Close lock/saved FDs inside tee subshell so operation.lock (FD 9) is never inherited by tee
+    exec > >(exec 9>&- 7>&- 8>&-; exec tee -a "$ZB_CURRENT_LOG")
+    if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+        ZB_LOG_TEE_PID="${!:-}"
+    else
+        ZB_LOG_TEE_PID=""
+    fi
     exec 2>&1
 }
 

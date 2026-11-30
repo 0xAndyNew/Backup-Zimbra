@@ -1,7 +1,7 @@
 name: zimbra-backup
 arch: noarch
 platform: linux
-version: 0.3.25
+version: 0.3.26
 release: 1
 section: System Environment/Base
 priority: optional
@@ -16,6 +16,7 @@ license: MIT
 depends:
   - bash
   - coreutils
+  - diffutils
   - findutils
   - gawk
   - grep
@@ -34,6 +35,13 @@ scripts:
 contents:
   - src: ./bin/zimbra-backup
     dst: /usr/bin/zimbra-backup
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+
+  - dst: /usr/libexec/zimbra-backup
+    type: dir
     file_info:
       mode: 0755
       owner: root

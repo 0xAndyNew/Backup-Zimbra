@@ -548,7 +548,7 @@ EOF
     zb_info "Checking GitHub Releases for the latest version..."
     zb_update_check "$chk_dir" || chk_rc=$?
 
-    if (( chk_rc == 1 )); then
+    if (( chk_rc != 0 && chk_rc != ZB_EXIT_UPDATE_AVAILABLE )); then
         return 1
     fi
 
@@ -614,7 +614,7 @@ zb_tui_update_menu() {
     zb_update_check "$chk_dir" || chk_rc=$?
     rm -rf -- "$chk_dir" 2>/dev/null || true
 
-    if (( chk_rc == 1 )); then
+    if (( chk_rc != 0 && chk_rc != ZB_EXIT_UPDATE_AVAILABLE )); then
         zb_warn "Could not reach GitHub (offline or proxy?). Manual upgrade URL: ${ZB_UPDATE_WEB_URL}"
         zb_pause
         return 0

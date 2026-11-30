@@ -10,7 +10,7 @@
 
 set -eu
 
-action="${1:-0}"
+action="${1:-}"
 case "$action" in
     0|remove|purge) ;;
     *) exit 0 ;;
@@ -20,9 +20,13 @@ STATE_DIR="/var/lib/zimbra-backup"
 LOGROTATE_DIR="/etc/logrotate.d"
 if [ "${ZB_TEST_UNINSTALL:-0}" = "1" ] && [ -n "${ZB_STATE_DIR:-}" ]; then
     case "$ZB_STATE_DIR" in
+        *..* ) ;;
         /tmp/zb_test.*/*)
             STATE_DIR="$ZB_STATE_DIR"
-            LOGROTATE_DIR="${ZB_LOGROTATE_DIR:-/etc/logrotate.d}"
+            case "${ZB_LOGROTATE_DIR:-/etc/logrotate.d}" in
+                *..* ) ;;
+                /etc/logrotate.d|/tmp/zb_test.*/*) LOGROTATE_DIR="${ZB_LOGROTATE_DIR:-/etc/logrotate.d}" ;;
+            esac
             ;;
     esac
 fi

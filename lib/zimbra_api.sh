@@ -97,19 +97,19 @@ zb_load_zimbra_ports_once() {
                 {
                     line = $0
                     sub(/\r$/, "", line)
-                    sub(/^(prov>[[:space:]]*)+/, "", line)
+                    sub(/^(prov>[ \t]*)+/, "", line)
                     idx = index(line, ":")
                     if (idx > 1) {
                         k = substr(line, 1, idx - 1)
                         v = substr(line, idx + 1)
-                        gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+                        gsub(/^[ \t]+|[ \t]+$/, "", v)
                         if (v ~ /^[0-9]+$/ && !(k in seen)) {
                             seen[k] = v
                         }
                     }
                 }
                 END {
-                    printf "%s\t%s\t%s\t%s\t%s\n",
+                    printf "%s|%s|%s|%s|%s\n",
                         (seen["zimbraAdminPort"] ? seen["zimbraAdminPort"] : ""),
                         (seen["zimbraMailSSLPort"] ? seen["zimbraMailSSLPort"] : ""),
                         (seen["zimbraMailProxySSLPort"] ? seen["zimbraMailProxySSLPort"] : ""),
@@ -124,7 +124,7 @@ zb_load_zimbra_ports_once() {
     fi
 
     if [[ -n "$parsed_ports" ]]; then
-        IFS=$'\t' read -r ZB_CFG_ADMIN_PORT ZB_CFG_SSL_PORT ZB_CFG_PROXY_SSL_PORT ZB_CFG_HTTP_PORT ZB_CFG_PROXY_HTTP_PORT <<< "$parsed_ports"
+        IFS='|' read -r ZB_CFG_ADMIN_PORT ZB_CFG_SSL_PORT ZB_CFG_PROXY_SSL_PORT ZB_CFG_HTTP_PORT ZB_CFG_PROXY_HTTP_PORT <<< "$parsed_ports"
     fi
 
     # Fallback if batch output was empty
@@ -175,7 +175,7 @@ zb_resolve_rest_endpoint() {
         return 0
     fi
 
-    local cand srv_host code
+    local cand srv_host code="" curl_rc=0 probe_host="127.0.0.1"
     srv_host="${ZB_SERVER_HOST:-}"
     [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
     zb_load_zimbra_ports_once
@@ -186,48 +186,59 @@ zb_resolve_rest_endpoint() {
     [[ "$ZB_CFG_PROXY_SSL_PORT" =~ ^[0-9]+$ ]] && https_cands+=("$ZB_CFG_PROXY_SSL_PORT")
     https_cands+=("443")
 
-    local fallback_scheme="" fallback_port=""
-    local -A tried_https=()
-    for cand in "${https_cands[@]}"; do
-        [[ -z "${tried_https[$cand]:-}" ]] || continue
-        tried_https["$cand"]=1
-        code="$(curl -k -s --connect-timeout 3 --max-time 6 -H "Host: ${srv_host}" -o /dev/null -w '%{http_code}' \
-            "https://127.0.0.1:${cand}/service/home/" 2>/dev/null || printf '000')"
-        if [[ "$code" =~ ^(200|400|401)$ ]]; then
-            ZB_REST_SCHEME="https"
-            ZB_REST_PORT="$cand"
-            export ZB_REST_SCHEME ZB_REST_PORT
-            return 0
-        fi
-        if [[ -z "$fallback_port" && "$code" =~ ^(302|403)$ ]]; then
-            fallback_scheme="https"
-            fallback_port="$cand"
-        fi
-    done
-
-    # Fallback: probe plain HTTP endpoints (for HTTP-only servers with no SSL certificate)
     local -a http_cands=()
     [[ "$ZB_CFG_HTTP_PORT" =~ ^[0-9]+$ ]] && http_cands+=("$ZB_CFG_HTTP_PORT")
     http_cands+=("8080")
     [[ "$ZB_CFG_PROXY_HTTP_PORT" =~ ^[0-9]+$ ]] && http_cands+=("$ZB_CFG_PROXY_HTTP_PORT")
     http_cands+=("80")
 
-    local -A tried_http=()
-    for cand in "${http_cands[@]}"; do
-        [[ -z "${tried_http[$cand]:-}" ]] || continue
-        tried_http["$cand"]=1
-        code="$(curl -s --connect-timeout 3 --max-time 6 -H "Host: ${srv_host}" -o /dev/null -w '%{http_code}' \
-            "http://127.0.0.1:${cand}/service/home/" 2>/dev/null || printf '000')"
-        if [[ "$code" =~ ^(200|400|401)$ ]]; then
-            ZB_REST_SCHEME="http"
-            ZB_REST_PORT="$cand"
-            export ZB_REST_SCHEME ZB_REST_PORT
-            return 0
-        fi
-        if [[ -z "$fallback_port" && "$code" =~ ^(302|403)$ ]]; then
-            fallback_scheme="http"
-            fallback_port="$cand"
-        fi
+    local -a probe_hosts=("127.0.0.1")
+    if [[ -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
+        probe_hosts+=("$srv_host")
+    fi
+
+    local fallback_scheme="" fallback_port=""
+    for probe_host in "${probe_hosts[@]}"; do
+        local -A tried_https=()
+        for cand in "${https_cands[@]}"; do
+            [[ -z "${tried_https[$cand]:-}" ]] || continue
+            tried_https["$cand"]=1
+            curl_rc=0
+            code="$(curl -k -s --connect-timeout 3 --max-time 6 -H "Host: ${srv_host}" -o /dev/null -w '%{http_code}' \
+                "https://${probe_host}:${cand}/service/home/" 2>/dev/null)" || curl_rc=$?
+            (( curl_rc != 0 )) && code="000"
+            if [[ "$code" =~ ^(200|400|401)$ ]]; then
+                ZB_REST_SCHEME="https"
+                ZB_REST_PORT="$cand"
+                export ZB_REST_SCHEME ZB_REST_PORT
+                return 0
+            fi
+            if [[ -z "$fallback_port" && "$code" =~ ^(302|403)$ ]]; then
+                fallback_scheme="https"
+                fallback_port="$cand"
+            fi
+        done
+
+        # Fallback: probe plain HTTP endpoints (for HTTP-only servers with no SSL certificate)
+        local -A tried_http=()
+        for cand in "${http_cands[@]}"; do
+            [[ -z "${tried_http[$cand]:-}" ]] || continue
+            tried_http["$cand"]=1
+            curl_rc=0
+            code="$(curl -s --connect-timeout 3 --max-time 6 -H "Host: ${srv_host}" -o /dev/null -w '%{http_code}' \
+                "http://${probe_host}:${cand}/service/home/" 2>/dev/null)" || curl_rc=$?
+            (( curl_rc != 0 )) && code="000"
+            if [[ "$code" =~ ^(200|400|401)$ ]]; then
+                ZB_REST_SCHEME="http"
+                ZB_REST_PORT="$cand"
+                export ZB_REST_SCHEME ZB_REST_PORT
+                return 0
+            fi
+            if [[ -z "$fallback_port" && "$code" =~ ^(302|403)$ ]]; then
+                fallback_scheme="http"
+                fallback_port="$cand"
+            fi
+        done
     done
 
     if [[ -n "$fallback_port" ]]; then
@@ -278,8 +289,78 @@ zb_zmprov_write() {
     zmprov "$@" </dev/null >/dev/null 2>&1
 }
 
+_zb_zmprov_batch_chunk() {
+    local chunk_file="$1"
+    local chunk_rc=0 err_f="" err_txt=""
+    err_f="$(mktemp "$ZB_RUN_DIR/.zmp_berr.XXXXXX" 2>/dev/null || printf '')"
+
+    if (( ZB_ZMPROV_USE_LDAP == 1 )); then
+        if [[ -n "$err_f" ]]; then
+            zmprov -l -f "$chunk_file" </dev/null >/dev/null 2>"$err_f" || chunk_rc=$?
+            if (( chunk_rc == 0 )) && ! grep -qE '^ERROR:|Exception:' "$err_f" 2>/dev/null; then
+                rm -f -- "$err_f"
+                return 0
+            fi
+            rm -f -- "$err_f"
+        else
+            if zmprov -l -f "$chunk_file" </dev/null >/dev/null 2>&1; then
+                return 0
+            fi
+        fi
+    else
+        if [[ -n "$err_f" ]]; then
+            zmprov -f "$chunk_file" </dev/null >/dev/null 2>"$err_f" || chunk_rc=$?
+            err_txt="$(head -n 5 "$err_f" 2>/dev/null | tr '\r\n' ' ' || true)"
+            if (( chunk_rc == 0 )) && ! grep -qE '^ERROR:|Exception:' "$err_f" 2>/dev/null; then
+                rm -f -- "$err_f"
+                return 0
+            fi
+            rm -f -- "$err_f"
+            if [[ "$err_txt" == *PKIX* || "$err_txt" == *SSLHandshakeException* || "$err_txt" == *CertPathValidatorException* || "$err_txt" == *CertificateException* || "$err_txt" == *ConnectException* ]]; then
+                ZB_ZMPROV_USE_LDAP=1
+                zb_log "WARNING: zmprov SOAP batch failed due to local SSL/PKIX error; switching LDAP restore writes to direct LDAP mode (zmprov -l)."
+                local ldap_err="" ldap_rc=0
+                ldap_err="$(mktemp "$ZB_RUN_DIR/.zmp_berr.XXXXXX" 2>/dev/null || printf '')"
+                if [[ -n "$ldap_err" ]]; then
+                    zmprov -l -f "$chunk_file" </dev/null >/dev/null 2>"$ldap_err" || ldap_rc=$?
+                    if (( ldap_rc == 0 )) && ! grep -qE '^ERROR:|Exception:' "$ldap_err" 2>/dev/null; then
+                        rm -f -- "$ldap_err"
+                        return 0
+                    fi
+                    rm -f -- "$ldap_err"
+                elif zmprov -l -f "$chunk_file" </dev/null >/dev/null 2>&1; then
+                    return 0
+                fi
+            fi
+        else
+            if zmprov -f "$chunk_file" </dev/null >/dev/null 2>&1; then
+                return 0
+            fi
+        fi
+    fi
+
+    # Per-command fallback if one item in the chunk failed/conflicted
+    local b_line="" fail_cnt=0
+    local -a b_args=()
+    while IFS= read -r b_line || [[ -n "$b_line" ]]; do
+        b_line="$(zb_trim "$b_line")"
+        [[ -n "$b_line" && "$b_line" != '#'* ]] || continue
+        read -r -a b_args <<< "$b_line"
+        if (( ${#b_args[@]} > 0 )); then
+            if ! zb_zmprov_write "${b_args[@]}"; then
+                fail_cnt=$((fail_cnt + 1))
+                if (( fail_cnt <= 5 )); then
+                    local safe_cmd="${b_args[0]} ${b_args[1]:-} ${b_args[2]:-}"
+                    zb_warn "zmprov batch item failed (${safe_cmd})"
+                fi
+            fi
+        fi
+    done < "$chunk_file"
+    (( fail_cnt == 0 ))
+}
+
 # Execute a batch of single-line whitespace-safe `zmprov` write commands (cd, ca, userPassword,
-# aaa, cdl, adla, adlm, zimbraIsAdminAccount, zimbraAccountStatus) in a single JVM invocation
+# aaa, cdl, adla, adlm, zimbraIsAdminAccount, zimbraAccountStatus) in bounded chunks (<=200 lines)
 # when >=2 commands are queued, automatically handling PKIX fallback and per-line retry on conflict.
 zb_zmprov_batch() {
     local batch_file="$1"
@@ -302,44 +383,33 @@ zb_zmprov_batch() {
         return 0
     fi
 
-    if (( ZB_ZMPROV_USE_LDAP == 1 )); then
-        if zmprov -l -f "$batch_file" </dev/null >/dev/null 2>&1; then
-            return 0
-        fi
-    else
-        local err_f="" err_txt=""
-        err_f="$(mktemp "$ZB_RUN_DIR/.zmp_berr.XXXXXX" 2>/dev/null || printf '')"
-        if [[ -n "$err_f" ]]; then
-            if zmprov -f "$batch_file" </dev/null >/dev/null 2>"$err_f"; then
-                rm -f -- "$err_f"
-                return 0
-            fi
-            err_txt="$(head -n 3 "$err_f" 2>/dev/null | tr '\r\n' ' ' || true)"
-            rm -f -- "$err_f"
-            if [[ "$err_txt" == *PKIX* || "$err_txt" == *SSLHandshakeException* || "$err_txt" == *CertPathValidatorException* || "$err_txt" == *CertificateException* || "$err_txt" == *ConnectException* ]]; then
-                ZB_ZMPROV_USE_LDAP=1
-                zb_log "WARNING: zmprov SOAP batch failed due to local SSL/PKIX error; switching LDAP restore writes to direct LDAP mode (zmprov -l)."
-                if zmprov -l -f "$batch_file" </dev/null >/dev/null 2>&1; then
-                    return 0
-                fi
-            fi
-        else
-            if zmprov -f "$batch_file" </dev/null >/dev/null 2>&1; then
-                return 0
-            fi
-        fi
+    if (( line_cnt <= 200 )); then
+        _zb_zmprov_batch_chunk "$batch_file"
+        return $?
     fi
 
-    # Per-command fallback if one item in the batch had a conflict (e.g. duplicate alias)
-    local b_line=""
-    local -a b_args=()
-    while IFS= read -r b_line || [[ -n "$b_line" ]]; do
-        b_line="$(zb_trim "$b_line")"
-        [[ -n "$b_line" && "$b_line" != '#'* ]] || continue
-        read -r -a b_args <<< "$b_line"
-        (( ${#b_args[@]} > 0 )) && zb_zmprov_write "${b_args[@]}" || true
+    local chunk_tmp="" overall_rc=0 ln="" ln_cnt=0
+    chunk_tmp="$(mktemp "$ZB_RUN_DIR/.zmp_chunk.XXXXXX" 2>/dev/null || printf '')"
+    if [[ -z "$chunk_tmp" ]]; then
+        _zb_zmprov_batch_chunk "$batch_file"
+        return $?
+    fi
+
+    while IFS= read -r ln || [[ -n "$ln" ]]; do
+        [[ -n "$ln" ]] || continue
+        printf '%s\n' "$ln" >> "$chunk_tmp"
+        ln_cnt=$((ln_cnt + 1))
+        if (( ln_cnt >= 200 )); then
+            _zb_zmprov_batch_chunk "$chunk_tmp" || overall_rc=1
+            : > "$chunk_tmp"
+            ln_cnt=0
+        fi
     done < "$batch_file"
-    return 0
+    if (( ln_cnt > 0 )); then
+        _zb_zmprov_batch_chunk "$chunk_tmp" || overall_rc=1
+    fi
+    rm -f -- "$chunk_tmp"
+    return "$overall_rc"
 }
 
 # Flush Zimbra mailboxd in-memory LDAP cache over curl -k SOAP 1.1 (no Java PKIX dependency)
@@ -437,15 +507,60 @@ zb_create_mailbox_subfolder_soap() {
         fi
 
         new_id="$(awk '
-            match($0, /<folder[^>]*id="[^"]+"/) {
+            match($0, /<folder[^>]*[ \t]id="[^"]+"/) {
                 s = substr($0, RSTART, RLENGTH)
-                if (match(s, /id="[^"]+"/)) {
-                    print substr(s, RSTART + 4, RLENGTH - 5)
+                if (match(s, /[ \t]id="[^"]+"/)) {
+                    print substr(s, RSTART + 5, RLENGTH - 6)
                     exit
                 }
             }
         ' <<< "$resp" || true)"
-        [[ -n "$new_id" ]] && parent_id="$new_id"
+        if [[ -n "$new_id" ]]; then
+            parent_id="$new_id"
+        elif [[ "$resp" == *"ALREADY_EXISTS"* ]]; then
+            # Folder already exists on server; check GetFolderRequest to resolve exact id for nested segments
+            local gcfg="" greq="" gresp=""
+            gcfg="$(mktemp "$ZB_RUN_DIR/.cf_cfg.XXXXXX" 2>/dev/null || printf '')"
+            greq="$(mktemp "$ZB_RUN_DIR/.cf_req.XXXXXX" 2>/dev/null || printf '')"
+            if [[ -n "$gcfg" && -n "$greq" ]]; then
+                chmod 600 "$gcfg" "$greq"
+                {
+                    printf '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">'
+                    printf '<soap:Header><context xmlns="urn:zimbra"><authToken>%s</authToken></context></soap:Header>' "$user_tok"
+                    printf '<soap:Body><GetFolderRequest xmlns="urn:zimbraMail"><folder l="%s"/></GetFolderRequest></soap:Body>' "$parent_id"
+                    printf '</soap:Envelope>'
+                } > "$greq"
+                {
+                    printf 'insecure\n'
+                    printf 'silent\n'
+                    printf 'header = "Host: %s"\n' "$srv_host"
+                    printf 'header = "Content-Type: text/xml; charset=utf-8"\n'
+                    printf 'header = "SOAPAction: \"\""\n'
+                    printf 'data-binary = "@%s"\n' "$greq"
+                } > "$gcfg"
+                gresp="$(curl -K "$gcfg" --connect-timeout 5 --max-time 15 "${rest_scheme}://127.0.0.1:${port}/service/soap" 2>/dev/null || true)"
+                rm -f -- "$gcfg" "$greq"
+                local resolved_id=""
+                resolved_id="$(awk -v tgt="$seg" '
+                    BEGIN { RS="<folder "; FS=">" }
+                    {
+                        blk = $1
+                        if (index(blk, "name=\"" tgt "\"") > 0 && match(blk, /(^|[ \t])id="[^"]+"/)) {
+                            s = substr(blk, RSTART, RLENGTH)
+                            sub(/^[ \t]*id="/, "", s)
+                            sub(/"$/, "", s)
+                            print s
+                            exit
+                        }
+                    }
+                ' <<< "$gresp" || true)"
+                if [[ -n "$resolved_id" ]]; then
+                    parent_id="$resolved_id"
+                fi
+            else
+                rm -f -- "$gcfg" "$greq"
+            fi
+        fi
     done
     return 0
 }
@@ -464,7 +579,7 @@ zb_cleanup_auth_token() {
     if [[ -n "${ZB_AUTH_CFG_FILE:-}" && -f "$ZB_AUTH_CFG_FILE" ]]; then
         rm -f -- "$ZB_AUTH_CFG_FILE"
     fi
-    if [[ -n "${ZB_RUN_DIR:-}" && -f "$ZB_RUN_DIR/.soap_ssl_broken" ]]; then
+    if (( ${ZB_LOCK_ACQUIRED:-0} == 1 )) && [[ -n "${ZB_RUN_DIR:-}" && -f "$ZB_RUN_DIR/.soap_ssl_broken" ]]; then
         rm -f -- "$ZB_RUN_DIR/.soap_ssl_broken" 2>/dev/null || true
     fi
     ZB_AUTH_CFG_FILE=""
@@ -678,7 +793,7 @@ zb_fetch_delegated_token() {
     # Fallback to zmsoap CLI ONLY if curl could not reach SOAP (empty/non-SOAP response) and SSL is healthy
     if [[ -z "$resp" ]] && ! zb_is_soap_ssl_broken && command -v zmsoap >/dev/null 2>&1; then
         local zmsoap_xml=""
-        zmsoap_xml="$(zmsoap -z -v "/DelegateAuthRequest/account@by=name=${email}" 2>/dev/null || true)"
+        zmsoap_xml="$(zb_run_jvm_throttled zmsoap -z -v "/DelegateAuthRequest/account@by=name=${email}" 2>/dev/null || true)"
         user_tok="$(awk '
             match($0, /<authToken>[^<]+<\/authToken>/) {
                 s = substr($0, RSTART + 11, RLENGTH - 23)
@@ -709,60 +824,93 @@ zb_ensure_auth_cfg() {
         fi
     fi
 
-    if [[ -n "${ZB_AUTH_CFG_FILE:-}" && -f "$ZB_AUTH_CFG_FILE" ]]; then
-        rm -f -- "$ZB_AUTH_CFG_FILE"
-        ZB_AUTH_CFG_FILE=""
+    local token="" srv_host="" new_cfg=""
+    if ! token="$(zb_fetch_raw_admin_token)"; then
+        # If an existing auth cfg file is still present during a long parallel run, keep it and back off 5m
+        if [[ -n "${ZB_AUTH_CFG_FILE:-}" && -f "$ZB_AUTH_CFG_FILE" ]]; then
+            ZB_AUTH_TOKEN_TIME=$((now - 3300))
+            return 0
+        fi
+        return 1
     fi
-    local token srv_host
-    token="$(zb_fetch_raw_admin_token)" || return 1
     srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
     zb_ensure_state_dirs || return 1
 
-    ZB_AUTH_CFG_FILE="$(mktemp "$ZB_RUN_DIR/.zm_auth.XXXXXX")" || return 1
-    chmod 600 "$ZB_AUTH_CFG_FILE"
+    new_cfg="$(mktemp "$ZB_RUN_DIR/.zm_auth.XXXXXX")" || return 1
+    chmod 600 "$new_cfg"
     {
         printf 'insecure\n'
         printf 'silent\n'
         printf 'header = "Host: %s"\n' "$srv_host"
         printf 'header = "Cookie: ZM_ADMIN_AUTH_TOKEN=%s; ZM_AUTH_TOKEN=%s"\n' "$token" "$token"
-    } > "$ZB_AUTH_CFG_FILE"
+    } > "$new_cfg"
+    # Note: previous $ZB_AUTH_CFG_FILE is intentionally retained until job exit cleanup
+    # (`zb_cleanup_run_dir_temps`) so active parallel workers reading it never hit ENOENT.
+    ZB_AUTH_CFG_FILE="$new_cfg"
     ZB_AUTH_TOKEN_TIME="$now"
     ZB_AUTH_TOKEN_USES=1
     return 0
 }
 
-# Unfold RFC-2849 LDIF continuation lines (leading single space) into one record per line:
-# Output format: <attrName>\t<mode: plain|b64>\t<rawOrBase64Value>
+# Unfold RFC-2849 LDIF continuation lines AND raw `zmprov -l ga` unindented multiline values.
+# Output format: <attrName>\t<mode: plain|b64|nl>\t<payload>
 zb_ldif_unfold() {
     local ldif_file="$1"
     awk '
         function flush_line(   idx, rest, attr, mode) {
-            if (buf == "" || substr(buf, 1, 1) == "#") { buf = ""; return }
+            if (buf == "" || substr(buf, 1, 1) == "#") { buf = ""; cur_attr = ""; return }
             idx = index(buf, ":")
-            if (idx <= 1) { buf = ""; return }
+            if (idx <= 1) { buf = ""; cur_attr = ""; return }
             attr = substr(buf, 1, idx - 1)
             rest = substr(buf, idx + 1)
             if (substr(rest, 1, 1) == ":") {
                 mode = "b64"
                 rest = substr(rest, 2)
+            } else if (has_nl == 1) {
+                mode = "nl"
             } else {
                 mode = "plain"
             }
-            sub(/^[[:space:]]+/, "", rest)
+            sub(/^[ \t]+/, "", rest)
             print attr "\t" mode "\t" rest
             buf = ""
+            cur_attr = ""
+            has_nl = 0
         }
+        BEGIN { cur_attr = ""; has_nl = 0 }
         {
             sub(/\r$/, "")
-            if ($0 == "") {
+            if (substr($0, 1, 1) == " ") {
+                if (buf != "") buf = buf substr($0, 2)
+                next
+            }
+            if ($0 ~ /^[A-Za-z][A-Za-z0-9;-]*::?([ \t]|$)/) {
+                flush_line()
+                buf = $0
+                idx0 = index(buf, ":")
+                cur_attr = (idx0 > 1 ? substr(buf, 1, idx0 - 1) : "")
+                has_nl = 0
+                next
+            }
+            if ($0 ~ /^# name /) {
                 flush_line()
                 next
             }
-            if (substr($0, 1, 1) == " ") {
-                buf = buf substr($0, 2)
+            if ($0 == "" || substr($0, 1, 1) == "#") {
+                # Real `zmprov -l ga` prints Sieve filters/notes unindented with # comments and blank lines
+                if (cur_attr ~ /^(zimbraMailSieveScript|zimbraMailOutgoingSieveScript|zimbraPrefOutOfOfficeReply|zimbraNotes|zimbraPrefMailSignature|zimbraPrefMailSignatureHTML)$/) {
+                    buf = buf "__ZB_NL__" $0
+                    has_nl = 1
+                    next
+                }
+                flush_line()
+                next
+            }
+            if (buf != "") {
+                buf = buf "__ZB_NL__" $0
+                has_nl = 1
             } else {
                 flush_line()
-                buf = $0
             }
         }
         END { flush_line() }
@@ -773,6 +921,8 @@ zb_decode_field_to_stdout() {
     local mode="$1" payload="$2"
     if [[ "$mode" == "b64" ]]; then
         printf '%s' "$payload" | base64 -d 2>/dev/null || printf '%s' "$payload" | base64 --decode 2>/dev/null
+    elif [[ "$mode" == "nl" ]]; then
+        printf '%s' "${payload//__ZB_NL__/$'\n'}"
     else
         printf '%s' "$payload"
     fi
@@ -824,6 +974,8 @@ zb_extract_account_artifacts() {
             displayName|givenName|sn|initials|company|title|description|zimbraMailQuota|zimbraAccountStatus|zimbraPrefFromDisplay|zimbraPrefMailForwardingAddress|zimbraMailForwardingAddress|zimbraPrefMailLocalDeliveryDisabled|zimbraPrefReplyToAddress|zimbraPrefTimeZoneId|zimbraNotes|zimbraIsAdminAccount|zimbraIsDelegatedAdminAccount|zimbraHideInGal|zimbraPasswordMustChange|zimbraPasswordLocked|telephoneNumber|mobile|street|postalCode|l|st|co|zimbraPrefOutOfOfficeReplyEnabled|zimbraPrefOutOfOfficeReply|zimbraPrefOutOfOfficeFromDate|zimbraPrefOutOfOfficeUntilDate)
                 if [[ "$mode" == "b64" ]]; then
                     b64_line="${payload//[[:space:]]/}"
+                elif [[ "$mode" == "nl" ]]; then
+                    b64_line="$(printf '%s' "${payload//__ZB_NL__/$'\n'}" | zb_encode_b64_single_line)"
                 else
                     b64_line="$(printf '%s' "$payload" | zb_encode_b64_single_line)"
                 fi
@@ -883,6 +1035,8 @@ zb_extract_dl_artifacts() {
             displayName|description|zimbraNotes|zimbraMailStatus|zimbraHideInGal|zimbraDistributionListSubscriptionPolicy|zimbraDistributionListUnsubscriptionPolicy|zimbraOwner|zimbraPrefReplyToAddress)
                 if [[ "$mode" == "b64" ]]; then
                     b64_line="${payload//[[:space:]]/}"
+                elif [[ "$mode" == "nl" ]]; then
+                    b64_line="$(printf '%s' "${payload//__ZB_NL__/$'\n'}" | zb_encode_b64_single_line)"
                 else
                     b64_line="$(printf '%s' "$payload" | zb_encode_b64_single_line)"
                 fi
@@ -931,13 +1085,16 @@ zb_parse_gsig_raw_file() {
                 attr = substr(buf, 1, idx - 1)
                 rest = substr(buf, idx + 1)
                 if (substr(rest, 1, 1) == ":") { mode = "b64"; rest = substr(rest, 2) }
+                else if (has_nl == 1) { mode = "nl" }
                 else { mode = "plain" }
-                sub(/^[[:space:]]+/, "", rest)
+                sub(/^[ \t]+/, "", rest)
                 print block_id "\t" attr "\t" mode "\t" rest
             }
             buf = ""
+            cur_attr = ""
+            has_nl = 0
         }
-        BEGIN { block_id = 0 }
+        BEGIN { block_id = 0; cur_attr = ""; has_nl = 0 }
         {
             sub(/\r$/, "")
             if ($0 ~ /^# name /) {
@@ -945,15 +1102,32 @@ zb_parse_gsig_raw_file() {
                 block_id++
                 next
             }
-            if ($0 == "" || substr(buf, 1, 1) == "#") {
+            if (substr($0, 1, 1) == " ") {
+                if (buf != "") buf = buf substr($0, 2)
+                next
+            }
+            if ($0 ~ /^(zimbraSignatureName|zimbraSignatureId|zimbraPrefMailSignatureHTML|zimbraPrefMailSignature|objectClass|cn)::?([ \t]|$)/) {
+                emit_entry()
+                buf = $0
+                idx0 = index(buf, ":")
+                cur_attr = (idx0 > 1 ? substr(buf, 1, idx0 - 1) : "")
+                has_nl = 0
+                next
+            }
+            if ($0 == "" || substr($0, 1, 1) == "#") {
+                if (cur_attr ~ /^(zimbraPrefMailSignatureHTML|zimbraPrefMailSignature)$/) {
+                    buf = buf "__ZB_NL__" $0
+                    has_nl = 1
+                    next
+                }
                 emit_entry()
                 next
             }
-            if (substr($0, 1, 1) == " ") {
-                buf = buf substr($0, 2)
+            if (buf != "") {
+                buf = buf "__ZB_NL__" $0
+                has_nl = 1
             } else {
                 emit_entry()
-                buf = $0
             }
         }
         END { emit_entry() }
@@ -990,6 +1164,8 @@ zb_parse_gsig_raw_file() {
             zimbraPrefMailSignatureHTML)
                 if [[ "$mode" == "b64" ]]; then
                     val_b64="${payload//[[:space:]]/}"
+                elif [[ "$mode" == "nl" ]]; then
+                    val_b64="$(printf '%s' "${payload//__ZB_NL__/$'\n'}" | zb_encode_b64_single_line)"
                 else
                     val_b64="$(printf '%s' "$payload" | zb_encode_b64_single_line)"
                 fi
@@ -998,6 +1174,8 @@ zb_parse_gsig_raw_file() {
             zimbraPrefMailSignature)
                 if [[ "$mode" == "b64" ]]; then
                     val_b64="${payload//[[:space:]]/}"
+                elif [[ "$mode" == "nl" ]]; then
+                    val_b64="$(printf '%s' "${payload//__ZB_NL__/$'\n'}" | zb_encode_b64_single_line)"
                 else
                     val_b64="$(printf '%s' "$payload" | zb_encode_b64_single_line)"
                 fi
@@ -1061,18 +1239,34 @@ zb_export_signatures_batch() {
                 close(acc_file)
                 cur_out = ""
                 in_marker = 0
+                pend_hdr = ""
+                pend_who = ""
             }
             {
                 line = $0
                 sub(/\r$/, "", line)
-                sub(/^(prov>[[:space:]]*)+/, "", line)
-                if (line ~ /^(ga|gsig)[[:space:]]+/) next
-                if (line ~ /^# name /) {
-                    split(line, p, /[[:space:]]+/)
-                    if (p[3] != "" && (p[3] in wanted)) {
+                sub(/^(prov>[ \t]*)+/, "", line)
+                if (line ~ /^(ga|gsig)[ \t]+/) next
+                if (pend_hdr != "") {
+                    if (line == "") next
+                    if (line !~ /^(zimbraSignatureId|zimbraSignatureName):/) {
                         if (cur_out != "") close(cur_out)
-                        cur_out = raw_dir "/" p[3] ".raw"
+                        cur_out = raw_dir "/" pend_who ".raw"
                         in_marker = 1
+                        pend_hdr = ""
+                        pend_who = ""
+                    } else {
+                        if (cur_out != "") print pend_hdr > cur_out
+                        pend_hdr = ""
+                        pend_who = ""
+                        in_marker = 0
+                    }
+                }
+                if (line ~ /^# name /) {
+                    split(line, p, /[ \t]+/)
+                    if (p[3] != "" && (p[3] in wanted)) {
+                        pend_hdr = line
+                        pend_who = p[3]
                         next
                     }
                     in_marker = 0
@@ -1084,6 +1278,7 @@ zb_export_signatures_batch() {
                 if (cur_out != "") print line > cur_out
             }
             END {
+                if (pend_hdr != "" && cur_out != "") print pend_hdr > cur_out
                 if (cur_out != "") close(cur_out)
             }
         ' "$batch_out"
@@ -1131,19 +1326,23 @@ zb_list_active_accounts() {
     return 0
 }
 
-# Throttle heavy Java CLI `zmmailbox` fallback to serialize execution (at most 1 JVM at a time)
-# so fallback execution across parallel workers cannot cause CPU load spikes on the server.
-zb_run_zmmailbox_throttled() {
+# Throttle heavy Java CLI (`zmmailbox`, fallback `zmsoap`) to serialize execution
+# (at most 1 JVM at a time) so fallback execution across parallel workers cannot cause CPU spikes.
+zb_run_jvm_throttled() {
     if command -v flock >/dev/null 2>&1 && [[ -d "$ZB_RUN_DIR" && ! -L "$ZB_RUN_DIR" ]]; then
         local slot_lock="$ZB_RUN_DIR/.jvm_worker.lock"
         (
             exec 6>"$slot_lock" || exit 1
             flock 6
-            zmmailbox "$@"
+            "$@"
         )
     else
-        zmmailbox "$@"
+        "$@"
     fi
+}
+
+zb_run_zmmailbox_throttled() {
+    zb_run_jvm_throttled zmmailbox "$@"
 }
 
 # Export mailbox .tgz for full or incremental mode.
@@ -1177,9 +1376,12 @@ zb_export_mailbox_archive() {
     [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
     if [[ "$out_tgz" == */mailboxes/*.tgz ]]; then
         ldif_hint="${out_tgz%/mailboxes/*}/accounts/${email}.ldif"
-        if [[ -f "$ldif_hint" ]]; then
-            acct_host="$(awk '/^zimbraMailHost:/ { print $2; exit }' "$ldif_hint" 2>/dev/null | tr -d '\r' || true)"
-        fi
+    fi
+    if [[ ! -f "$ldif_hint" && -n "${ZB_DELTA_LDIF_DIR:-}" && -f "${ZB_DELTA_LDIF_DIR}/${email}.ldif" ]]; then
+        ldif_hint="${ZB_DELTA_LDIF_DIR}/${email}.ldif"
+    fi
+    if [[ -n "$ldif_hint" && -f "$ldif_hint" ]]; then
+        acct_host="$(awk '/^zimbraMailHost:/ { print $2; exit }' "$ldif_hint" 2>/dev/null | tr -d '\r' || true)"
     fi
     local eff_host="$srv_host"
     if [[ -n "$acct_host" && "$acct_host" != "127.0.0.1" && "$acct_host" != "localhost" ]]; then
@@ -1219,23 +1421,37 @@ zb_export_mailbox_archive() {
         fi
     fi
 
+    local curl_rc=0
     while (( attempt <= 3 )); do
         rm -f -- "$out_tgz"
         http_code=""
         if [[ -n "$cur_auth_cfg" && -f "$cur_auth_cfg" ]]; then
+            local target_url_host="127.0.0.1"
+            curl_rc=0
             http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
                 --connect-timeout 30 --max-time 7200 \
-                "${rest_scheme}://127.0.0.1:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
+                "${rest_scheme}://${target_url_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null)" || curl_rc=$?
+            (( curl_rc != 0 )) && http_code="000"
+            [[ -n "$http_code" ]] || http_code="000"
+
             if [[ "$http_code" == "000" && -n "$eff_host" && "$eff_host" != "127.0.0.1" && "$eff_host" != "localhost" ]]; then
                 rm -f -- "$out_tgz"
+                target_url_host="$eff_host"
+                curl_rc=0
                 http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
                     --connect-timeout 30 --max-time 7200 \
-                    "${rest_scheme}://${eff_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
-            elif [[ ( "$http_code" == "404" || "$http_code" == "502" ) && -n "$acct_host" && "$acct_host" != "$srv_host" && "$acct_host" != "127.0.0.1" && "$acct_host" != "localhost" ]]; then
+                    "${rest_scheme}://${target_url_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null)" || curl_rc=$?
+                (( curl_rc != 0 )) && http_code="000"
+                [[ -n "$http_code" ]] || http_code="000"
+            elif [[ ( "$http_code" == "302" || "$http_code" == "307" || "$http_code" == "404" || "$http_code" == "502" ) && -n "$acct_host" && "$acct_host" != "$srv_host" && "$acct_host" != "127.0.0.1" && "$acct_host" != "localhost" ]]; then
                 rm -f -- "$out_tgz"
+                target_url_host="$acct_host"
+                curl_rc=0
                 http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
                     --connect-timeout 30 --max-time 7200 \
-                    "${rest_scheme}://${acct_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
+                    "${rest_scheme}://${target_url_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null)" || curl_rc=$?
+                (( curl_rc != 0 )) && http_code="000"
+                [[ -n "$http_code" ]] || http_code="000"
             fi
             if [[ "$http_code" == "404" ]]; then
                 if ! zmprov -l ga "$email" zimbraId </dev/null >/dev/null 2>&1; then
@@ -1273,9 +1489,12 @@ zb_export_mailbox_archive() {
                         fi
                         cur_auth_cfg="$priv_auth_cfg"
                         rm -f -- "$out_tgz"
+                        curl_rc=0
                         http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
                             --connect-timeout 30 --max-time 7200 \
-                            "${rest_scheme}://127.0.0.1:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
+                            "${rest_scheme}://${target_url_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null)" || curl_rc=$?
+                        (( curl_rc != 0 )) && http_code="000"
+                        [[ -n "$http_code" ]] || http_code="000"
                     fi
                 fi
             fi
@@ -1293,21 +1512,25 @@ zb_export_mailbox_archive() {
                     ok=1
                     break
                 fi
-                local sz=0
-                sz="$(wc -c < "$out_tgz" 2>/dev/null || printf '0')"
-                sz="${sz//[[:space:]]/}"
-                if [[ "$mode" == "incr" ]] && [[ "$sz" =~ ^[0-9]+$ ]] && (( sz < 1024 )); then
-                    entry_cnt="$(set -o pipefail; tar -tzf "$out_tgz" 2>/dev/null | awk 'END { print NR }')" || true
-                    if [[ "$entry_cnt" == "0" ]]; then
-                        rm -f -- "$out_tgz"
-                        empty_delta=1
+                if gzip -t "$out_tgz" 2>/dev/null; then
+                    local sz=0
+                    sz="$(wc -c < "$out_tgz" 2>/dev/null || printf '0')"
+                    sz="${sz//[[:space:]]/}"
+                    if [[ "$mode" == "incr" ]] && [[ "$sz" =~ ^[0-9]+$ ]] && (( sz < 1024 )); then
+                        local tar_list="" tar_rc=0
+                        tar_list="$(tar -tzf "$out_tgz" 2>/dev/null)" || tar_rc=$?
+                        if (( tar_rc == 0 )); then
+                            if [[ -z "$tar_list" ]]; then
+                                rm -f -- "$out_tgz"
+                                empty_delta=1
+                            fi
+                            ok=1
+                            break
+                        fi
+                    else
                         ok=1
                         break
                     fi
-                fi
-                if gzip -t "$out_tgz" 2>/dev/null; then
-                    ok=1
-                    break
                 fi
             fi
         fi
@@ -1317,7 +1540,7 @@ zb_export_mailbox_archive() {
         local zmm_err_log=""
         zmm_err_log="$(mktemp "$ZB_RUN_DIR/.zmm_err.XXXXXX" 2>/dev/null || printf '%s/.zmm_err.%s.%s.log' "$ZB_RUN_DIR" "${BASHPID:-$$}" "$attempt")"
         zmm_rc=0
-        if zb_run_zmmailbox_throttled -t 0 -z -m "$email" getRestURL "$rest_query" > "$out_tgz" 2>"$zmm_err_log"; then
+        if zb_run_zmmailbox_throttled -t 7200 -z -m "$email" getRestURL "$rest_query" > "$out_tgz" 2>"$zmm_err_log"; then
             zmm_rc=0
         else
             zmm_rc=$?
@@ -1330,22 +1553,27 @@ zb_export_mailbox_archive() {
                 ok=1
                 break
             fi
-            local sz=0
-            sz="$(wc -c < "$out_tgz" 2>/dev/null || printf '0')"
-            sz="${sz//[[:space:]]/}"
-            if [[ "$mode" == "incr" ]] && [[ "$sz" =~ ^[0-9]+$ ]] && (( sz < 1024 )); then
-                entry_cnt="$(set -o pipefail; tar -tzf "$out_tgz" 2>/dev/null | awk 'END { print NR }')" || true
-                if [[ "$entry_cnt" == "0" ]]; then
-                    rm -f -- "$out_tgz" "$zmm_err_log"
-                    empty_delta=1
+            if [[ -f "$out_tgz" ]] && gzip -t "$out_tgz" 2>/dev/null; then
+                local sz=0
+                sz="$(wc -c < "$out_tgz" 2>/dev/null || printf '0')"
+                sz="${sz//[[:space:]]/}"
+                if [[ "$mode" == "incr" ]] && [[ "$sz" =~ ^[0-9]+$ ]] && (( sz < 1024 )); then
+                    local tar_list="" tar_rc=0
+                    tar_list="$(tar -tzf "$out_tgz" 2>/dev/null)" || tar_rc=$?
+                    if (( tar_rc == 0 )); then
+                        rm -f -- "$zmm_err_log"
+                        if [[ -z "$tar_list" ]]; then
+                            rm -f -- "$out_tgz"
+                            empty_delta=1
+                        fi
+                        ok=1
+                        break
+                    fi
+                else
+                    rm -f -- "$zmm_err_log"
                     ok=1
                     break
                 fi
-            fi
-            if [[ -f "$out_tgz" ]] && gzip -t "$out_tgz" 2>/dev/null; then
-                rm -f -- "$zmm_err_log"
-                ok=1
-                break
             fi
         elif [[ "$mode" == "incr" ]] && [[ -f "$zmm_err_log" ]] && grep -qiE 'status=204|No Content' "$zmm_err_log"; then
             # zmmailbox treats HTTP 204 (No Content) as a command failure (exit code 2)
@@ -1408,6 +1636,7 @@ zb_import_mailbox_archive() {
     local tgz_file="$2"
     local mode="${3:-skip}"
     local subfolder_name="${4:-}"
+    local acct_ldif="${5:-}"
 
     [[ -f "$tgz_file" ]] || { zb_err "Mailbox archive file not found: $tgz_file"; return 1; }
     if ! gzip -t "$tgz_file" >/dev/null 2>&1; then
@@ -1420,9 +1649,23 @@ zb_import_mailbox_archive() {
     port="$ZB_REST_PORT"
     rest_scheme="${ZB_REST_SCHEME:-https}"
 
-    local srv_host=""
+    local srv_host="" acct_host="" eff_host=""
     srv_host="${ZB_SERVER_HOST:-}"
     [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
+    # Zero-JVM lookup of zimbraMailHost from snapshot LDIF when available;
+    # live zmprov query runs ONLY lazily if 127.0.0.1 returns a redirect/unreachable error.
+    if [[ -n "$acct_ldif" && -f "$acct_ldif" ]]; then
+        acct_host="$(awk '/^zimbraMailHost:/ { print $2; exit }' "$acct_ldif" 2>/dev/null | tr -d '\r' || true)"
+    elif [[ "$tgz_file" == */mailboxes/*.tgz ]]; then
+        local tgz_ldif="${tgz_file%/mailboxes/*}/accounts/${dest_email}.ldif"
+        if [[ -f "$tgz_ldif" ]]; then
+            acct_host="$(awk '/^zimbraMailHost:/ { print $2; exit }' "$tgz_ldif" 2>/dev/null | tr -d '\r' || true)"
+        fi
+    fi
+    eff_host="$srv_host"
+    if [[ -n "$acct_host" && "$acct_host" != "127.0.0.1" && "$acct_host" != "localhost" ]]; then
+        eff_host="$acct_host"
+    fi
 
     local admin_tok="" user_tok="" uauth_cfg=""
     if zb_ensure_auth_cfg 0 && [[ -n "${ZB_AUTH_CFG_FILE:-}" && -f "$ZB_AUTH_CFG_FILE" ]]; then
@@ -1442,13 +1685,32 @@ zb_import_mailbox_archive() {
                 zb_err "Invalid subfolder name '$subfolder_name' (allowed: letters, digits, '.', '_', '-', '/'; no '..' or query characters)."
                 return 1
             }
-            local cf_marker="$ZB_RUN_DIR/.cf_${BASHPID:-$$}_${dest_email//[^A-Za-z0-9]/_}_${subfolder_name//[^A-Za-z0-9]/_}"
+            local cf_key="${dest_email}:${subfolder_name}"
+            local cf_hash=""
+            if command -v sha256sum >/dev/null 2>&1; then
+                cf_hash="$(printf '%s' "$cf_key" | sha256sum | awk '{print $1}')"
+            else
+                cf_hash="$(printf '%s' "$cf_key" | cksum | awk '{print $1 "_" $2}')"
+            fi
+            local cf_marker="$ZB_RUN_DIR/.cf_${BASHPID:-$$}_${cf_hash}"
             if [[ ! -f "$cf_marker" ]]; then
                 local cf_ok=0
-                if [[ -n "$user_tok" ]] && zb_create_mailbox_subfolder_soap "$user_tok" "$subfolder_name" "$rest_scheme" "$port" "$srv_host"; then
+                if [[ -n "$user_tok" ]] && zb_create_mailbox_subfolder_soap "$user_tok" "$subfolder_name" "$rest_scheme" "$port" "$eff_host"; then
                     cf_ok=1
-                elif zb_run_zmmailbox_throttled -z -m "$dest_email" cf "/$subfolder_name" </dev/null >/dev/null 2>&1; then
-                    cf_ok=1
+                else
+                    # Fallback to iterative zmmailbox cf per path segment (nested paths fail in single cf call)
+                    local -a cf_segs=()
+                    local cf_seg="" cf_prefix="" cf_iter_ok=1
+                    IFS='/' read -r -a cf_segs <<< "$subfolder_name"
+                    for cf_seg in "${cf_segs[@]}"; do
+                        [[ -n "$cf_seg" ]] || continue
+                        cf_prefix="${cf_prefix}/${cf_seg}"
+                        if ! zb_run_zmmailbox_throttled -z -m "$dest_email" cf "$cf_prefix" </dev/null >/dev/null 2>&1; then
+                            cf_iter_ok=0
+                            break
+                        fi
+                    done
+                    (( cf_iter_ok == 1 )) && cf_ok=1
                 fi
                 (( cf_ok == 1 )) && touch "$cf_marker" 2>/dev/null || true
             fi
@@ -1460,6 +1722,7 @@ zb_import_mailbox_archive() {
             ;;
     esac
 
+    local curl_rc=0 target_url_host="127.0.0.1"
     if [[ -n "$user_tok" ]]; then
         uauth_cfg="$(mktemp "$ZB_RUN_DIR/.uimport.XXXXXX" 2>/dev/null || printf '')"
         if [[ -n "$uauth_cfg" ]]; then
@@ -1467,16 +1730,30 @@ zb_import_mailbox_archive() {
             {
                 printf 'insecure\n'
                 printf 'silent\n'
-                printf 'header = "Host: %s"\n' "$srv_host"
+                printf 'header = "Host: %s"\n' "$eff_host"
                 printf 'header = "Cookie: ZM_AUTH_TOKEN=%s"\n' "$user_tok"
             } > "$uauth_cfg"
+            target_url_host="127.0.0.1"
+            curl_rc=0
             http_code="$(curl -K "$uauth_cfg" -w '%{http_code}' -o /dev/null \
                 --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
-                "${rest_scheme}://127.0.0.1:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null || printf '000')"
-            if [[ "$http_code" == "000" && -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
-                http_code="$(curl -K "$uauth_cfg" -w '%{http_code}' -o /dev/null \
-                    --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
-                    "${rest_scheme}://${srv_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null || printf '000')"
+                "${rest_scheme}://${target_url_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null)" || curl_rc=$?
+            (( curl_rc != 0 )) && http_code="000"
+            [[ -n "$http_code" ]] || http_code="000"
+            if [[ "$http_code" == "000" || "$http_code" == "302" || "$http_code" == "307" || "$http_code" == "502" ]]; then
+                if [[ -z "$acct_host" ]]; then
+                    acct_host="$(zmprov -l ga "$dest_email" zimbraMailHost </dev/null 2>/dev/null | awk '/^zimbraMailHost:/ { print $2; exit }' | tr -d '\r' || true)"
+                    [[ -n "$acct_host" && "$acct_host" != "127.0.0.1" && "$acct_host" != "localhost" ]] && eff_host="$acct_host"
+                fi
+                if [[ -n "$eff_host" && "$eff_host" != "127.0.0.1" && "$eff_host" != "localhost" ]]; then
+                    target_url_host="$eff_host"
+                    curl_rc=0
+                    http_code="$(curl -K "$uauth_cfg" -w '%{http_code}' -o /dev/null \
+                        --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
+                        "${rest_scheme}://${target_url_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null)" || curl_rc=$?
+                    (( curl_rc != 0 )) && http_code="000"
+                    [[ -n "$http_code" ]] || http_code="000"
+                fi
             fi
             rm -f -- "$uauth_cfg"
             if [[ "$http_code" == "200" || "$http_code" == "204" ]]; then
@@ -1486,18 +1763,29 @@ zb_import_mailbox_archive() {
     fi
 
     if zb_ensure_auth_cfg 0; then
+        target_url_host="127.0.0.1"
+        curl_rc=0
         http_code="$(curl -K "$ZB_AUTH_CFG_FILE" -w '%{http_code}' -o /dev/null \
             --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
-            "${rest_scheme}://127.0.0.1:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null || printf '000')"
-        if [[ "$http_code" == "000" && -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
+            "${rest_scheme}://${target_url_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null)" || curl_rc=$?
+        (( curl_rc != 0 )) && http_code="000"
+        [[ -n "$http_code" ]] || http_code="000"
+        if [[ ( "$http_code" == "000" || "$http_code" == "302" || "$http_code" == "307" || "$http_code" == "502" ) && -n "$eff_host" && "$eff_host" != "127.0.0.1" && "$eff_host" != "localhost" ]]; then
+            target_url_host="$eff_host"
+            curl_rc=0
             http_code="$(curl -K "$ZB_AUTH_CFG_FILE" -w '%{http_code}' -o /dev/null \
                 --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
-                "${rest_scheme}://${srv_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null || printf '000')"
+                "${rest_scheme}://${target_url_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null)" || curl_rc=$?
+            (( curl_rc != 0 )) && http_code="000"
+            [[ -n "$http_code" ]] || http_code="000"
         fi
         if [[ "$http_code" == "401" ]] && zb_ensure_auth_cfg 1; then
+            curl_rc=0
             http_code="$(curl -K "$ZB_AUTH_CFG_FILE" -w '%{http_code}' -o /dev/null \
                 --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
-                "${rest_scheme}://127.0.0.1:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null || printf '000')"
+                "${rest_scheme}://${target_url_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null)" || curl_rc=$?
+            (( curl_rc != 0 )) && http_code="000"
+            [[ -n "$http_code" ]] || http_code="000"
         fi
         if [[ "$http_code" == "200" || "$http_code" == "204" ]]; then
             return 0
@@ -1588,14 +1876,16 @@ zb_run_doctor() (
         _doc_fail "Could not acquire ZM_ADMIN_AUTH_TOKEN on port ${admin_port} (check mailboxd/zmconfigd status)"
     fi
 
-    local probe_code=""
+    local probe_code="" p_curl_rc=0
     if [[ "$ZB_REST_SCHEME" == "https" ]]; then
         probe_code="$(curl -k -s --connect-timeout 3 --max-time 6 -H "Host: ${srv_host}" -o /dev/null -w '%{http_code}' \
-            "https://127.0.0.1:${ZB_REST_PORT}/service/home/" 2>/dev/null || printf '000')"
+            "https://127.0.0.1:${ZB_REST_PORT}/service/home/" 2>/dev/null)" || p_curl_rc=$?
     else
         probe_code="$(curl -s --connect-timeout 3 --max-time 6 -H "Host: ${srv_host}" -o /dev/null -w '%{http_code}' \
-            "http://127.0.0.1:${ZB_REST_PORT}/service/home/" 2>/dev/null || printf '000')"
+            "http://127.0.0.1:${ZB_REST_PORT}/service/home/" 2>/dev/null)" || p_curl_rc=$?
     fi
+    (( p_curl_rc != 0 )) && probe_code="000"
+    [[ -n "$probe_code" ]] || probe_code="000"
     if [[ "$probe_code" =~ ^(200|302|400|401|403)$ || -n "${ZB_FORCE_REST_PORT:-}" ]]; then
         _doc_pass "Mailbox REST UserServlet reachable: ${ZB_REST_SCHEME}://127.0.0.1:${ZB_REST_PORT}/service/home/ (HTTP ${probe_code:-forced})"
     else

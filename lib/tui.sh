@@ -20,11 +20,15 @@ zb_tui_prompt_default() {
     local default_val="$2"
     local ans=""
     if [[ -n "$default_val" ]]; then
-        read -r -p "${prompt_text} [${default_val}]: " ans || true
+        if ! read -r -p "${prompt_text} [${default_val}]: " ans; then
+            return 1
+        fi
         ans="$(zb_trim "$ans")"
         printf '%s' "${ans:-$default_val}"
     else
-        read -r -p "${prompt_text}: " ans || true
+        if ! read -r -p "${prompt_text}: " ans; then
+            return 1
+        fi
         zb_trim "$ans"
     fi
 }
@@ -36,10 +40,14 @@ zb_tui_prompt_yesno() {
 # Single-step HH:MM 24h time prompt (accepts HH:MM, H:M, or HH -> HH:00)
 zb_tui_prompt_time() {
     local cur_fmt
-    cur_fmt="$(printf '%02d:%02d' "$SCHED_HOUR" "$SCHED_MINUTE")"
+    if [[ "${SCHED_HOUR:-}" =~ ^[0-9]+$ && "${SCHED_MINUTE:-}" =~ ^[0-9]+$ ]]; then
+        cur_fmt="$(printf '%02d:%02d' "$((10#$SCHED_HOUR))" "$((10#$SCHED_MINUTE))")"
+    else
+        cur_fmt="02:00"
+    fi
     local raw h m
     while true; do
-        raw="$(zb_tui_prompt_default "Run time HH:MM (24h)" "$cur_fmt")"
+        raw="$(zb_tui_prompt_default "Run time HH:MM (24h)" "$cur_fmt")" || return 1
         if [[ "$raw" =~ ^([0-9]{1,2}):([0-9]{1,2})$ ]]; then
             h="${BASH_REMATCH[1]}"
             m="${BASH_REMATCH[2]}"
@@ -292,6 +300,7 @@ zb_tui_prompt_job_storage_dir() {
             TARGET_DIR=""
             JOB_REQUIRE_MOUNT="inherit"
             dir_in="$DEFAULT_BACKUP_DIR"
+            zb_msg "   -> Snapshots for job '$JOB_ID' will be saved in: $(zb_job_storage_root) (inherits global mount setting: $REQUIRE_MOUNTPOINT)"
         else
             if ! zb_valid_safe_path "$dir_in"; then
                 zb_warn "Invalid path '$dir_in'. Enter an absolute path (e.g. /home/backup or /backup, no spaces)."
@@ -301,45 +310,45 @@ zb_tui_prompt_job_storage_dir() {
                 continue
             fi
             TARGET_DIR="$dir_in"
-        fi
 
-        zb_msg "   -> Snapshots for job '$JOB_ID' will be saved in: $(zb_job_storage_root)"
+            zb_msg "   -> Snapshots for job '$JOB_ID' will be saved in: $(zb_job_storage_root)"
 
-        local mount_def="no"
-        if zb_has_mounted_base "$dir_in"; then
-            mount_def="yes"
-        fi
-        if [[ "${JOB_REQUIRE_MOUNT:-}" == "yes" ]]; then
-            mount_def="yes"
-        elif [[ "${JOB_REQUIRE_MOUNT:-}" == "no" ]]; then
-            mount_def="no"
-        fi
-
-        zb_msg "   (Tip: Choose 'yes' for external disk/NFS/SAN, or 'no' for a normal local folder)"
-        local req_ans
-        req_ans="$(zb_tui_prompt_yesno "   Require dedicated mounted disk/NFS for this job?" "$mount_def")"
-        JOB_REQUIRE_MOUNT="$req_ans"
-
-        if [[ "$JOB_REQUIRE_MOUNT" == "yes" ]] && ! zb_has_mounted_base "$dir_in"; then
-            zb_warn "Note: '$dir_in' is not currently mounted. Mount your disk before running job '$JOB_ID'."
-        fi
-
-        if [[ ! -d "$dir_in" && "$JOB_REQUIRE_MOUNT" == "no" ]]; then
-            local mk
-            mk="$(zb_tui_prompt_yesno "   Directory '$dir_in' does not exist. Create it now?" "yes")"
-            if [[ "$mk" == "yes" ]]; then
-                mkdir -p -m 700 -- "$dir_in" 2>/dev/null || mkdir -p -- "$dir_in" 2>/dev/null || true
-                if [[ -d "$dir_in" && -w "$dir_in" ]]; then
-                    chmod 700 "$dir_in" 2>/dev/null || true
-                    zb_info "Created directory: $dir_in"
-                else
-                    zb_warn "Could not create '$dir_in' as user '$ZB_ZIMBRA_USER'."
-                    zb_warn "Run as root first: mkdir -p $dir_in && chown zimbra:zimbra $dir_in"
-                fi
+            local mount_def="no"
+            if zb_has_mounted_base "$dir_in"; then
+                mount_def="yes"
             fi
-        elif [[ -d "$dir_in" && ! -w "$dir_in" ]]; then
-            zb_warn "User '$ZB_ZIMBRA_USER' cannot write to '$dir_in' yet."
-            zb_warn "Run as root first: chown zimbra:zimbra $dir_in"
+            if [[ "${JOB_REQUIRE_MOUNT:-}" == "yes" ]]; then
+                mount_def="yes"
+            elif [[ "${JOB_REQUIRE_MOUNT:-}" == "no" ]]; then
+                mount_def="no"
+            fi
+
+            zb_msg "   (Tip: Choose 'yes' for external disk/NFS/SAN, or 'no' for a normal local folder)"
+            local req_ans
+            req_ans="$(zb_tui_prompt_yesno "   Require dedicated mounted disk/NFS for this job?" "$mount_def")" || return 1
+            JOB_REQUIRE_MOUNT="$req_ans"
+
+            if [[ "$JOB_REQUIRE_MOUNT" == "yes" ]] && ! zb_has_mounted_base "$dir_in"; then
+                zb_warn "Note: '$dir_in' is not currently mounted. Mount your disk before running job '$JOB_ID'."
+            fi
+
+            if [[ ! -d "$dir_in" && "$JOB_REQUIRE_MOUNT" == "no" ]]; then
+                local mk
+                mk="$(zb_tui_prompt_yesno "   Directory '$dir_in' does not exist. Create it now?" "yes")" || return 1
+                if [[ "$mk" == "yes" ]]; then
+                    mkdir -p -m 700 -- "$dir_in" 2>/dev/null || mkdir -p -- "$dir_in" 2>/dev/null || true
+                    if [[ -d "$dir_in" && -w "$dir_in" ]]; then
+                        chmod 700 "$dir_in" 2>/dev/null || true
+                        zb_info "Created directory: $dir_in"
+                    else
+                        zb_warn "Could not create '$dir_in' as user '$ZB_ZIMBRA_USER'."
+                        zb_warn "Run as root first: mkdir -p $dir_in && chown zimbra:zimbra $dir_in"
+                    fi
+                fi
+            elif [[ -d "$dir_in" && ! -w "$dir_in" ]]; then
+                zb_warn "User '$ZB_ZIMBRA_USER' cannot write to '$dir_in' yet."
+                zb_warn "Run as root first: chown zimbra:zimbra $dir_in"
+            fi
         fi
         break
     done
@@ -396,7 +405,7 @@ zb_tui_job_edit_loop() {
             8)
                 local p_in
                 while true; do
-                    p_in="$(zb_tui_prompt_default "Parallel mailbox workers (1-16)" "$PARALLEL_JOBS")"
+                    p_in="$(zb_tui_prompt_default "Parallel mailbox workers (1-16)" "$PARALLEL_JOBS")" || return 0
                     if [[ "$p_in" =~ ^([1-9]|1[0-6])$ ]]; then
                         PARALLEL_JOBS="$p_in"
                         break
@@ -404,8 +413,8 @@ zb_tui_job_edit_loop() {
                     zb_warn "Invalid worker count '$p_in'. Enter an integer between 1 and 16."
                 done
                 ;;
-            9) JOB_NAME="$(zb_tui_prompt_default "Job description" "$JOB_NAME")" ;;
-            10) ENABLED="$(zb_tui_prompt_yesno "Enable automatic cron schedule for this job?" "$ENABLED")" ;;
+            9) JOB_NAME="$(zb_tui_prompt_default "Job description" "$JOB_NAME")" || return 0 ;;
+            10) ENABLED="$(zb_tui_prompt_yesno "Enable automatic cron schedule for this job?" "$ENABLED")" || return 0 ;;
             11) zb_tui_configure_job_ftp ;;
             s|save)
                 if zb_job_save && zb_cron_sync; then
@@ -434,7 +443,7 @@ zb_tui_job_create() {
     zb_tui_header "CREATE NEW BACKUP JOB (6-STEP WIZARD)"
 
     while true; do
-        JOB_ID="$(zb_tui_prompt_default "1. Job ID (letters/digits/-/_)" "daily-backup")"
+        JOB_ID="$(zb_tui_prompt_default "1. Job ID (letters/digits/-/_)" "daily-backup")" || return 0
         if ! zb_valid_slug "$JOB_ID"; then
             zb_warn "Invalid Job ID. Use only letters, digits, '-', '_' (max 48 chars)."
             continue
@@ -604,10 +613,10 @@ zb_tui_pick_job_id() {
     done
 
     local sel
-    sel="$(zb_tui_prompt_default "$prompt_lbl (enter number or Job ID, 0 to cancel)" "0")"
+    sel="$(zb_tui_prompt_default "$prompt_lbl (enter number or Job ID, 0 to cancel)" "0")" || return 1
     [[ "$sel" == "0" || -z "$sel" ]] && return 1
-    if [[ "$sel" =~ ^[0-9]+$ ]] && (( sel >= 1 && sel <= ${#ids[@]} )); then
-        ZB_PICKED_JOB="${ids[$((sel - 1))]}"
+    if [[ "$sel" =~ ^[0-9]+$ ]] && (( 10#$sel >= 1 && 10#$sel <= ${#ids[@]} )); then
+        ZB_PICKED_JOB="${ids[$((10#$sel - 1))]}"
         return 0
     fi
     if [[ -f "$(zb_job_file "$sel")" ]]; then
@@ -859,14 +868,14 @@ zb_tui_run_backup_menu() {
         1)
             if zb_tui_pick_job_id "Select job to run now"; then
                 zb_run_job "$ZB_PICKED_JOB" || true
-                zb_pause
             fi
+            zb_pause
             ;;
         2)
             if zb_tui_pick_job_id "Select Incremental job to force Full"; then
                 zb_run_job "$ZB_PICKED_JOB" --force-full || true
-                zb_pause
             fi
+            zb_pause
             ;;
         3)
             local emails dir_override tip_dir adhoc_req_mount="$REQUIRE_MOUNTPOINT"
@@ -970,11 +979,11 @@ zb_tui_select_users_from_snapshot() {
     local tok
     local -a toks=()
     IFS=',' read -r -a toks <<< "$raw_sel"
-    for tok in "${toks[@]}"; do
+    for tok in "${toks[@]+"${toks[@]}"}"; do
         tok="$(zb_trim "$tok")"
         [[ -n "$tok" ]] || continue
-        if [[ "$tok" =~ ^[0-9]+$ ]] && (( tok >= 1 && tok <= ${#matched[@]} )); then
-            chosen+=("${matched[$((tok - 1))]}")
+        if [[ "$tok" =~ ^[0-9]+$ ]] && (( 10#$tok >= 1 && 10#$tok <= ${#matched[@]} )); then
+            chosen+=("${matched[$((10#$tok - 1))]}")
         elif zb_valid_email "$tok"; then
             chosen+=("$tok")
         else
@@ -1068,10 +1077,20 @@ zb_tui_restore_from_catalog() {
     local target_u=""
     if (( single_user_selected == 1 )); then
         local redirect_yn
-        redirect_yn="$(zb_tui_prompt_yesno "Restore into a DIFFERENT destination email account?" "no")"
+        redirect_yn="$(zb_tui_prompt_yesno "Restore into a DIFFERENT destination email account?" "no")" || return 0
         if [[ "$redirect_yn" == "yes" ]]; then
-            target_u="$(zb_tui_prompt_default "Destination email address" "")"
-            [[ -n "$target_u" ]] && restore_args+=(--target-user "$target_u")
+            while true; do
+                target_u="$(zb_tui_prompt_default "Destination email address (0 to cancel)" "")" || return 0
+                if [[ "$target_u" == "0" ]]; then
+                    zb_info "Restore canceled."
+                    return 0
+                fi
+                if [[ -n "$target_u" ]] && zb_valid_email "$target_u"; then
+                    restore_args+=(--target-user "$target_u")
+                    break
+                fi
+                zb_warn "Invalid email address '${target_u}'. Enter a valid destination email or '0' to cancel."
+            done
         fi
     fi
 
@@ -1531,17 +1550,17 @@ zb_tui_configure_job_ftp_wizard() {
     fi
 
     while true; do
-        FTP_HOST="$(zb_tui_prompt_default "Remote Server Hostname or IP" "$FTP_HOST")"
+        FTP_HOST="$(zb_tui_prompt_default "Remote Server Hostname or IP" "$FTP_HOST")" || return 1
         if [[ -n "$FTP_HOST" && "$FTP_HOST" =~ ^[A-Za-z0-9.-]+$ ]]; then
             break
         fi
         zb_warn "Server Host is required and must contain only letters, digits, '.', '-'."
     done
 
-    FTP_PORT="$(zb_tui_prompt_default "Port (1-65535)" "$FTP_PORT")"
+    FTP_PORT="$(zb_tui_prompt_default "Port (1-65535)" "$FTP_PORT")" || return 1
 
     while true; do
-        FTP_USER="$(zb_tui_prompt_default "FTP/SFTP Username" "$FTP_USER")"
+        FTP_USER="$(zb_tui_prompt_default "FTP/SFTP Username" "$FTP_USER")" || return 1
         if [[ -n "$FTP_USER" ]]; then
             break
         fi
@@ -1603,12 +1622,19 @@ zb_tui_settings_menu() {
         read -r -p "Select [0-9]: " c || return 0
         case "$(zb_trim "$c")" in
             1)
-                DEFAULT_BACKUP_DIR="$(zb_tui_prompt_default "Default job backup directory" "$DEFAULT_BACKUP_DIR")"
-                DEFAULT_BACKUP_DIR="$(zb_normalize_dir_input "$DEFAULT_BACKUP_DIR")"
+                local new_bdir=""
+                new_bdir="$(zb_tui_prompt_default "Default job backup directory" "$DEFAULT_BACKUP_DIR")" || continue
+                new_bdir="$(zb_normalize_dir_input "$new_bdir")"
+                if ! zb_valid_safe_path "$new_bdir" || ! zb_check_no_symlinks "$new_bdir"; then
+                    zb_warn "Invalid or symlinked directory path: $new_bdir"
+                    zb_pause
+                    continue
+                fi
+                DEFAULT_BACKUP_DIR="$new_bdir"
                 if [[ ! -d "$DEFAULT_BACKUP_DIR" && "$REQUIRE_MOUNTPOINT" == "no" ]]; then
                     local mk
-                    mk="$(zb_tui_prompt_yesno "Directory does not exist. Create '$DEFAULT_BACKUP_DIR' now?" "yes")"
-                    [[ "$mk" == "yes" ]] && mkdir -p -m 700 -- "$DEFAULT_BACKUP_DIR" || true
+                    mk="$(zb_tui_prompt_yesno "Directory does not exist. Create '$DEFAULT_BACKUP_DIR' now?" "yes")" || continue
+                    [[ "$mk" == "yes" ]] && zb_mkdir_secure "$DEFAULT_BACKUP_DIR" || true
                 fi
                 if zb_save_settings; then
                     zb_info "Saved."
@@ -1617,7 +1643,7 @@ zb_tui_settings_menu() {
                 ;;
             2)
                 local rdir_in
-                rdir_in="$(zb_tui_prompt_default "Custom restore directory ('none' to clear)" "${CUSTOM_RESTORE_DIR:-/mnt/restore}")"
+                rdir_in="$(zb_tui_prompt_default "Custom restore directory ('none' to clear)" "${CUSTOM_RESTORE_DIR:-/mnt/restore}")" || continue
                 rdir_in="$(zb_normalize_dir_input "$rdir_in")"
                 if [[ "$rdir_in" == "none" || "$rdir_in" == "-" ]]; then
                     CUSTOM_RESTORE_DIR=""
@@ -1630,57 +1656,74 @@ zb_tui_settings_menu() {
                 zb_pause
                 ;;
             3)
-                REQUIRE_MOUNTPOINT="$(zb_tui_prompt_yesno "Require dedicated mounted disk/NFS?" "$REQUIRE_MOUNTPOINT")"
-                if zb_save_settings; then
-                    zb_info "Saved."
+                local new_rm=""
+                if new_rm="$(zb_tui_prompt_yesno "Require dedicated mounted disk/NFS?" "$REQUIRE_MOUNTPOINT")"; then
+                    REQUIRE_MOUNTPOINT="$new_rm"
+                    if zb_save_settings; then
+                        zb_info "Saved."
+                    fi
                 fi
                 zb_pause
                 ;;
             4)
-                DISK_WARN_PERCENT="$(zb_tui_prompt_default "Disk usage warning threshold (%)" "$DISK_WARN_PERCENT")"
-                DISK_MIN_FREE_MB="$(zb_tui_prompt_default "Minimum free disk space (MB)" "$DISK_MIN_FREE_MB")"
+                DISK_WARN_PERCENT="$(zb_tui_prompt_default "Disk usage warning threshold (%)" "$DISK_WARN_PERCENT")" || continue
+                DISK_MIN_FREE_MB="$(zb_tui_prompt_default "Minimum free disk space (MB)" "$DISK_MIN_FREE_MB")" || continue
                 if zb_save_settings; then
                     zb_info "Saved."
                 fi
                 zb_pause
                 ;;
             5)
-                HOST_LABEL="$(zb_tui_prompt_default "Server label (blank = hostname)" "$HOST_LABEL")"
+                HOST_LABEL="$(zb_tui_prompt_default "Server label (blank = hostname)" "$HOST_LABEL")" || continue
                 if zb_save_settings; then
                     zb_info "Saved."
                 fi
                 zb_pause
                 ;;
             6)
-                TELEGRAM_ENABLED="$(zb_tui_prompt_yesno "Enable Telegram Bot alerts?" "$TELEGRAM_ENABLED")"
-                if [[ "$TELEGRAM_ENABLED" == "yes" ]]; then
-                    TELEGRAM_TOKEN="$(zb_tui_prompt_default "Telegram Bot Token" "$TELEGRAM_TOKEN")"
-                    TELEGRAM_CHAT_ID="$(zb_tui_prompt_default "Telegram Chat ID" "$TELEGRAM_CHAT_ID")"
-                    TELEGRAM_THREAD_ID="$(zb_tui_prompt_default "Topic Thread ID (blank if none)" "$TELEGRAM_THREAD_ID")"
-                fi
-                if zb_save_settings; then
-                    zb_info "Saved."
+                local new_tg_en=""
+                if new_tg_en="$(zb_tui_prompt_yesno "Enable Telegram Bot alerts?" "$TELEGRAM_ENABLED")"; then
+                    TELEGRAM_ENABLED="$new_tg_en"
+                    if [[ "$TELEGRAM_ENABLED" == "yes" ]]; then
+                        if [[ -t 0 && -n "$TELEGRAM_TOKEN" ]]; then
+                            local tg_tok_in=""
+                            read -r -s -p "Telegram Bot Token (leave blank to keep existing): " tg_tok_in || tg_tok_in=""
+                            printf '\n'
+                            tg_tok_in="$(zb_trim "$tg_tok_in")"
+                            [[ -n "$tg_tok_in" ]] && TELEGRAM_TOKEN="$tg_tok_in"
+                        else
+                            TELEGRAM_TOKEN="$(zb_tui_prompt_default "Telegram Bot Token" "")" || continue
+                        fi
+                        TELEGRAM_CHAT_ID="$(zb_tui_prompt_default "Telegram Chat ID" "$TELEGRAM_CHAT_ID")" || continue
+                        TELEGRAM_THREAD_ID="$(zb_tui_prompt_default "Topic Thread ID (blank if none)" "$TELEGRAM_THREAD_ID")" || continue
+                    fi
+                    if zb_save_settings; then
+                        zb_info "Saved."
+                    fi
                 fi
                 zb_pause
                 ;;
             7)
-                EMAIL_ALERT_ENABLED="$(zb_tui_prompt_yesno "Enable Email alerts?" "$EMAIL_ALERT_ENABLED")"
-                if [[ "$EMAIL_ALERT_ENABLED" == "yes" ]]; then
-                    EMAIL_ALERT_TO="$(zb_tui_prompt_default "Recipient email address(es) (comma-separated)" "$EMAIL_ALERT_TO")"
-                    zb_msg ""
-                    zb_msg "Email Notification Trigger Level:"
-                    zb_msg "  1) all     - Send email for all backup results (success, warnings, and failures)"
-                    zb_msg "  2) failure - Send email only when a backup job fails or warns"
-                    local lvl_c
-                    lvl_c="$(zb_tui_prompt_default "Select trigger level [1-2]" "$([[ "$EMAIL_ALERT_LEVEL" == "failure" ]] && printf '2' || printf '1')")"
-                    if [[ "$lvl_c" == "2" ]]; then
-                        EMAIL_ALERT_LEVEL="failure"
-                    else
-                        EMAIL_ALERT_LEVEL="all"
+                local new_em_en=""
+                if new_em_en="$(zb_tui_prompt_yesno "Enable Email alerts?" "$EMAIL_ALERT_ENABLED")"; then
+                    EMAIL_ALERT_ENABLED="$new_em_en"
+                    if [[ "$EMAIL_ALERT_ENABLED" == "yes" ]]; then
+                        EMAIL_ALERT_TO="$(zb_tui_prompt_default "Recipient email address(es) (comma-separated)" "$EMAIL_ALERT_TO")" || continue
+                        zb_msg ""
+                        zb_msg "Email Notification Trigger Level:"
+                        zb_msg "  1) all     - Send email for all backup results (success, warnings, and failures)"
+                        zb_msg "  2) failure - Send email only when a backup job fails or warns"
+                        local lvl_c
+                        lvl_c="$(zb_tui_prompt_default "Select trigger level [1-2]" "$([[ "$EMAIL_ALERT_LEVEL" == "failure" ]] && printf '2' || printf '1')")" || continue
+                        if [[ "$lvl_c" == "2" ]]; then
+                            EMAIL_ALERT_LEVEL="failure"
+                        else
+                            EMAIL_ALERT_LEVEL="all"
+                        fi
                     fi
-                fi
-                if zb_save_settings; then
-                    zb_info "Saved."
+                    if zb_save_settings; then
+                        zb_info "Saved."
+                    fi
                 fi
                 zb_pause
                 ;;
@@ -1701,6 +1744,7 @@ zb_cli_logs() {
     zb_ensure_state_dirs || return 1
     local mode="${1:-latest}"
     local lines="${2:-80}"
+    [[ "$lines" =~ ^[0-9]+$ ]] || { zb_err "Line count must be a positive integer: $lines"; return 1; }
     shopt -s nullglob
     local -a logs=("$ZB_LOG_DIR"/*.log)
     shopt -u nullglob
@@ -1710,7 +1754,7 @@ zb_cli_logs() {
     fi
 
     local latest
-    latest="$(ls -1t "$ZB_LOG_DIR"/*.log 2>/dev/null | head -n 1)"
+    latest="$({ ls -1t "$ZB_LOG_DIR"/*.log 2>/dev/null || true; } | head -n 1)"
     case "$mode" in
         list)
             ls -lh --time-style=long-iso "$ZB_LOG_DIR"/*.log 2>/dev/null || ls -lh "$ZB_LOG_DIR"/*.log
@@ -1720,7 +1764,7 @@ zb_cli_logs() {
             tail -n "$lines" -- "$latest"
             ;;
         *)
-            if [[ -f "$ZB_LOG_DIR/$mode" ]]; then
+            if [[ "$mode" != */* && "$mode" != *..* && -f "$ZB_LOG_DIR/$mode" ]]; then
                 tail -n "$lines" -- "$ZB_LOG_DIR/$mode"
             else
                 zb_err "Log file not found: $mode"
@@ -1755,10 +1799,10 @@ zb_tui_logs_menu() {
     done
     zb_msg ""
     local sel
-    sel="$(zb_tui_prompt_default "Select log number to view last 100 lines (0 to go back)" "1")"
-    if [[ "$sel" =~ ^[0-9]+$ ]] && (( sel >= 1 && sel <= ${#logs[@]} )); then
+    sel="$(zb_tui_prompt_default "Select log number to view last 100 lines (0 to go back)" "1")" || return 0
+    if [[ "$sel" =~ ^[0-9]+$ ]] && (( 10#$sel >= 1 && 10#$sel <= ${#logs[@]} )); then
         zb_msg "------------------------------------------------------------"
-        tail -n 100 -- "${logs[$((sel - 1))]}"
+        tail -n 100 -- "${logs[$((10#$sel - 1))]}"
         zb_msg "------------------------------------------------------------"
         zb_pause
     fi

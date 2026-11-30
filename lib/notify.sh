@@ -2,51 +2,61 @@
 # Notification helpers: Telegram Bot API and optional Email alerts with hostname context.
 # Compatible with Bash 4.2+.
 
-zb_send_telegram() {
+zb_send_telegram() (
     [[ "${TELEGRAM_ENABLED:-no}" == "yes" && -n "${TELEGRAM_TOKEN:-}" && -n "${TELEGRAM_CHAT_ID:-}" ]] || return 0
     local text="$1"
-    local cfg
     zb_ensure_state_dirs || return 1
-    cfg="$(mktemp "$ZB_RUN_DIR/.tg_curl.XXXXXX")" || return 1
-    chmod 600 "$cfg"
-    # Hide bot token URL from process table (ps aux) via curl -K config file
-    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TELEGRAM_TOKEN" > "$cfg"
 
-    local -a args=(--silent --show-error --connect-timeout 8 --max-time 20 -K "$cfg" --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text=$text")
+    local cfg="" msg_tmp=""
+    _zb_tg_cleanup() {
+        rm -f -- "${cfg:-}" "${msg_tmp:-}" 2>/dev/null || true
+    }
+    trap _zb_tg_cleanup EXIT INT TERM HUP
+
+    cfg="$(mktemp "$ZB_RUN_DIR/.tg_curl.XXXXXX")" || return 1
+    msg_tmp="$(mktemp "$ZB_RUN_DIR/.tg_msg.XXXXXX")" || return 1
+    chmod 600 "$cfg" "$msg_tmp"
+
+    # Truncate cleanly under Telegram's 4096-character limit so large failure alerts are never rejected
+    if (( ${#text} > 3950 )); then
+        text="${text:0:3900}"$'\n... [truncated - see server log for full details]'
+    fi
+    printf '%s' "$text" > "$msg_tmp"
+
+    # Hide bot token URL from process table (ps aux) via curl -K config file
+    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$(zb_curl_escape "$TELEGRAM_TOKEN")" > "$cfg"
+
+    local -a args=(--silent --show-error --connect-timeout 8 --max-time 20 -K "$cfg" --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text@${msg_tmp}")
     if [[ -n "${TELEGRAM_THREAD_ID:-}" ]]; then
         args+=(--data-urlencode "message_thread_id=$TELEGRAM_THREAD_ID")
     fi
 
     local rc=0 tg_resp=""
-    set +e
-    tg_resp="$(curl "${args[@]}" 2>&1)"
-    rc=$?
-    set -e
-    rm -f -- "$cfg"
+    tg_resp="$(curl "${args[@]}" 2>&1)" || rc=$?
+    tg_resp="${tg_resp//"$TELEGRAM_TOKEN"/<REDACTED>}"
 
-    ZB_LAST_TELEGRAM_ERR=""
     if (( rc != 0 )); then
-        ZB_LAST_TELEGRAM_ERR="Network/curl error (code $rc): ${tg_resp:-connection failed}"
-        zb_log "WARNING: Failed to send Telegram alert: $ZB_LAST_TELEGRAM_ERR"
+        local err_msg="Network/curl error (code $rc): ${tg_resp:-connection failed}"
+        zb_log "WARNING: Failed to send Telegram alert: $err_msg"
         return 1
-    elif [[ -n "$tg_resp" && "$tg_resp" == *'"ok":false'* ]]; then
+    elif ! [[ "$tg_resp" =~ \"ok\"[[:space:]]*:[[:space:]]*true ]]; then
         local desc=""
         if [[ "$tg_resp" =~ \"description\":\"([^\"]+)\" ]]; then
             desc="${BASH_REMATCH[1]}"
         else
             desc="$tg_resp"
         fi
-        ZB_LAST_TELEGRAM_ERR="Telegram API error: $desc"
-        zb_log "WARNING: Failed to send Telegram alert: $ZB_LAST_TELEGRAM_ERR"
+        zb_log "WARNING: Failed to send Telegram alert: Telegram API error: $desc"
         return 1
     fi
     return 0
-}
+)
 
 zb_send_email_alert() {
     [[ "${EMAIL_ALERT_ENABLED:-no}" == "yes" && -n "${EMAIL_ALERT_TO:-}" ]] || return 0
     local subject="$1"
     local body="$2"
+    ZB_LAST_EMAIL_ERR=""
     local sm_bin="" host_from
     # Prefer Zimbra's bundled Postfix sendmail (system sendmail is often absent on Zimbra hosts)
     if [[ -x "$ZB_ZIMBRA_HOME/common/sbin/sendmail" ]]; then
@@ -54,19 +64,21 @@ zb_send_email_alert() {
     elif command -v sendmail >/dev/null 2>&1; then
         sm_bin="$(command -v sendmail)"
     else
+        ZB_LAST_EMAIL_ERR="'sendmail' binary not found on server"
         zb_log "WARNING: 'sendmail' binary not found for email alerts."
         return 1
     fi
     host_from="$(zb_host_label)"
     local mail_from_domain="$host_from"
-    # If host label is an IP address, fallback to valid FQDN/hostname so MTAs don't reject the From header
-    if [[ "$mail_from_domain" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || "$mail_from_domain" =~ : ]]; then
+    # Ensure From domain is a valid FQDN (never an IPv4/IPv6 literal or label with underscores)
+    if ! zb_valid_domain "$mail_from_domain"; then
         local cand=""
         if [[ -x "$ZB_ZIMBRA_BIN/zmhostname" ]]; then
             cand="$("$ZB_ZIMBRA_BIN/zmhostname" 2>/dev/null || true)"
         fi
         [[ -n "$cand" ]] || cand="$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)"
-        if [[ -n "$cand" && ! "$cand" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        cand="$(zb_trim "$cand")"
+        if zb_valid_domain "$cand"; then
             mail_from_domain="$cand"
         else
             mail_from_domain="localhost"
@@ -75,8 +87,17 @@ zb_send_email_alert() {
     local norm_to
     norm_to="$(zb_normalize_email_list "$EMAIL_ALERT_TO")"
     [[ -n "$norm_to" ]] || norm_to="$EMAIL_ALERT_TO"
+    # Prevent SMTP header injection by stripping CR/LF from header fields
+    subject="${subject//$'\r'/}"
+    subject="${subject//$'\n'/ }"
+    norm_to="${norm_to//$'\r'/}"
+    norm_to="${norm_to//$'\n'/}"
+    mail_from_domain="${mail_from_domain//$'\r'/}"
+    mail_from_domain="${mail_from_domain//$'\n'/}"
+    if (( ${#body} > 65536 )); then
+        body="${body:0:65000}"$'\n... [truncated - see server log for full details]'
+    fi
     local sm_err="" sm_rc=0
-    set +e
     sm_err="$({
         printf 'From: zimbra-backup <%s@%s>\n' "$ZB_ZIMBRA_USER" "$mail_from_domain"
         printf 'To: %s\n' "$norm_to"
@@ -85,9 +106,7 @@ zb_send_email_alert() {
         printf 'MIME-Version: 1.0\n'
         printf 'Content-Type: text/plain; charset=UTF-8\n\n'
         printf '%s\n' "$body"
-    } | "$sm_bin" -t 2>&1)"
-    sm_rc=$?
-    set -e
+    } | "$sm_bin" -t -i 2>&1)" || sm_rc=$?
     ZB_LAST_EMAIL_ERR="$sm_err"
     if (( sm_rc != 0 )); then
         zb_log "WARNING: Failed to send email alert to $norm_to via $sm_bin (exit code=$sm_rc): $sm_err"
@@ -207,11 +226,16 @@ zb_test_ftp() {
     fi
 
     local curl_out="" curl_rc=0
-    set +e
-    curl_out="$(curl "${curl_args[@]}" "$target_url" 2>&1)"
-    curl_rc=$?
-    set -e
-    rm -f -- "$cfg"
+    (
+        trap 'rm -f -- "${cfg:-}" 2>/dev/null || true' EXIT INT TERM HUP
+        curl "${curl_args[@]}" "$target_url"
+    ) > /dev/null 2>&1 || curl_rc=$?
+    if (( curl_rc != 0 )); then
+        curl_out="$(curl "${curl_args[@]}" "$target_url" 2>&1 || true)"
+        rm -f -- "$cfg"
+    else
+        rm -f -- "$cfg"
+    fi
 
     if (( curl_rc == 0 )); then
         zb_info "Connection test SUCCESSFUL to $proto://$FTP_HOST:$port$remote_path"

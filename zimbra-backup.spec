@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.25
+Version:        0.3.26
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -9,6 +9,7 @@ Source0:        %{name}-%{version}.tar.gz
 Requires(pre):  shadow-utils
 Requires:       bash >= 4.2
 Requires:       coreutils
+Requires:       diffutils
 Requires:       findutils
 Requires:       gawk
 Requires:       grep
@@ -56,25 +57,21 @@ install -d -m 0700 %{buildroot}%{_sharedstatedir}/zimbra-backup/logs
 install -d -m 0700 %{buildroot}%{_sharedstatedir}/zimbra-backup/run
 
 %preun
-if [ "${1:-0}" -eq 0 ]; then
+if [ "${1:-}" = "0" ]; then
     STATE_DIR="%{_sharedstatedir}/zimbra-backup"
     LOCK_FILE="${STATE_DIR}/operation.lock"
     if [ -f "$LOCK_FILE" ] && [ ! -L "$LOCK_FILE" ] && command -v flock >/dev/null 2>&1; then
-        if ! ( exec 9>"$LOCK_FILE" && flock -n 9 ) 2>/dev/null; then
+        if ! ( exec 9<"$LOCK_FILE" && flock -n 9 ) 2>/dev/null; then
             echo "ERROR: A zimbra-backup operation is currently running (${LOCK_FILE} is locked)." >&2
             echo "       Wait for it to finish before removing zimbra-backup." >&2
             exit 1
         fi
     fi
     if command -v crontab >/dev/null 2>&1 && (getent passwd zimbra >/dev/null 2>&1 || id zimbra >/dev/null 2>&1); then
-        TMP_BASE="/tmp"
-        if [ -d "${STATE_DIR}/run" ] && [ ! -L "${STATE_DIR}/run" ] && [ -w "${STATE_DIR}/run" ]; then
-            TMP_BASE="${STATE_DIR}/run"
-        fi
-        WORK_TMP="$(mktemp -d "${TMP_BASE}/.zb_uninst.XXXXXX" 2>/dev/null || mktemp -d /tmp/.zb_uninst.XXXXXX)"
+        WORK_TMP="$(umask 077 && mktemp -d /tmp/.zb_uninst.XXXXXX)"
         if crontab -u zimbra -l > "${WORK_TMP}/cur.cron" 2>/dev/null; then
             if grep -Eq '^# BEGIN zimbra-backup([[:space:]]|$)' "${WORK_TMP}/cur.cron" || grep -Fq "zimbra-backup job run " "${WORK_TMP}/cur.cron"; then
-                if grep -Eq '^# BEGIN zimbra-backup([[:space:]]|$)' "${WORK_TMP}/cur.cron" && grep -Eq '^# END zimbra-backup([[:space:]]|$)' "${WORK_TMP}/cur.cron"; then
+                if awk 'BEGIN { state = 0; balanced = 0 } index($0, "# BEGIN zimbra-backup") == 1 { if (state != 0) exit 1; state = 1; next } index($0, "# END zimbra-backup") == 1 { if (state != 1) exit 1; state = 0; balanced++; next } END { exit (state == 0 && balanced > 0 ? 0 : 1) }' "${WORK_TMP}/cur.cron"; then
                     awk 'index($0, "# BEGIN zimbra-backup") == 1 { skip = 1; next } index($0, "# END zimbra-backup") == 1 { skip = 0; next } !skip { print }' "${WORK_TMP}/cur.cron" > "${WORK_TMP}/new.cron"
                 else
                     awk 'index($0, "# BEGIN zimbra-backup") == 1 || index($0, "# END zimbra-backup") == 1 || index($0, "/zimbra-backup job run ") > 0 { next } { print }' "${WORK_TMP}/cur.cron" > "${WORK_TMP}/new.cron"
@@ -91,7 +88,7 @@ if [ "${1:-0}" -eq 0 ]; then
     if [ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ]; then
         for sub in jobs logs run; do
             if [ -d "${STATE_DIR}/${sub}" ] && [ ! -L "${STATE_DIR}/${sub}" ]; then
-                find "${STATE_DIR}/${sub}" -mindepth 1 -exec rm -rf -- {} + 2>/dev/null || true
+                find "${STATE_DIR}/${sub}" -mindepth 1 -delete 2>/dev/null || true
             fi
         done
         rm -f -- "${STATE_DIR}/settings.conf" "${STATE_DIR}/operation.lock" "${STATE_DIR}/cron.lock" 2>/dev/null || true
@@ -99,7 +96,7 @@ if [ "${1:-0}" -eq 0 ]; then
 fi
 
 %postun
-if [ "${1:-0}" -eq 0 ]; then
+if [ "${1:-}" = "0" ]; then
     if [ -d "%{_sharedstatedir}/zimbra-backup" ] && [ ! -L "%{_sharedstatedir}/zimbra-backup" ]; then
         rm -rf -- "%{_sharedstatedir}/zimbra-backup"
     fi
@@ -125,6 +122,14 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.26-1
+- Production audit hardening: fix RPM v4 payload alignment (remove invalid main header padding in build_rpm.py)
+- Harden uninstall scriptlets against symlink/race attacks (use /tmp temp dirs, read-only flock FD, find -delete, balanced cron checks)
+- Protect Zimbra production crontab on crontab -l errors/ENOSPC in zb_cron_sync and close lock FD 9 in tee
+- Fix corrupted <1024-byte incr export masking, verify parallel worker completion markers, fix self-healing failed_accounts promotion & FFI post-prune path tracking
+- Replace [[:space:]] in awk with [ \t] for Ubuntu 18.04 mawk 1.3.3 compatibility; enforce fail-closed SHA-256 verification and strict restore chain continuity
+- Fix base-10 octal selection handling (08/09), curl HTTP 000000 fallback bug, Bash 4.2 empty array guards, and SMTP/Telegram notification hardening
+
 * Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.25-1
 - Fix instant TUI exit when pressing Menu 3 under set -Eeuo pipefail by replacing external find pipeline with pure-Bash snapshot counter
 - Detect permission-denied ad-hoc account directory cleanly and harden TUI main menu and restore catalog handlers against unexpected non-zero exits
