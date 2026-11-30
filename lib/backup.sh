@@ -6,6 +6,8 @@
 ZB_SNAP_FORMAT="zb-backup-v2"
 ZB_ACTIVE_WORKER_PIDS=()
 ZB_ACTIVE_MERGE_DIR=""
+ZB_MBOX_PARTIAL_FAIL_COUNT=0
+ZB_MBOX_PARTIAL_FAIL_LIST=""
 
 zb_terminate_active_workers() {
     local p
@@ -36,6 +38,7 @@ zb_read_manifest_meta() {
     MF_DL_COUNT="0"
     MF_ARCHIVES_COUNT="0"
     MF_EMPTY_DELTA_COUNT="0"
+    MF_FAILED_ACCOUNTS_COUNT="0"
     MF_TOTAL_BYTES="0"
     MF_HOST=""
 
@@ -64,6 +67,7 @@ zb_read_manifest_meta() {
             dl_count) MF_DL_COUNT="$val" ;;
             archives_count) MF_ARCHIVES_COUNT="$val" ;;
             empty_delta_count) MF_EMPTY_DELTA_COUNT="$val" ;;
+            failed_accounts_count) MF_FAILED_ACCOUNTS_COUNT="$val" ;;
             total_bytes) MF_TOTAL_BYTES="$val" ;;
             host) MF_HOST="$val" ;;
         esac
@@ -87,9 +91,33 @@ zb_verify_snapshot_dir() {
         if [[ -n "$filter_file" && -s "$filter_file" ]]; then
             local filtered_sum
             filtered_sum="$(mktemp "$ZB_RUN_DIR/.verify_sha_filt.XXXXXX")" || { rm -f -- "$sum_tmp"; return 1; }
-            grep -E ' (domains/|dl/|admins/)' "$sum_tmp" >> "$filtered_sum" 2>/dev/null || true
-            grep -F -f "$filter_file" "$sum_tmp" >> "$filtered_sum" 2>/dev/null || true
-            sort -u "$filtered_sum" -o "$filtered_sum" 2>/dev/null || true
+            awk -v ffile="$filter_file" '
+                BEGIN {
+                    while ((getline u < ffile) > 0) {
+                        sub(/\r$/, "", u)
+                        gsub(/^[[:space:]]+|[[:space:]]+$/, "", u)
+                        if (u != "") {
+                            keep["accounts/" u ".ldif"] = 1
+                            keep["passwords/" u ".shadow"] = 1
+                            keep["attributes/" u ".attrs"] = 1
+                            keep["aliases/" u ".txt"] = 1
+                            keep["signatures/" u ".sigs"] = 1
+                            keep["filters/" u ".sieve"] = 1
+                            keep["filters/" u ".out.sieve"] = 1
+                            keep["mailboxes/" u ".tgz"] = 1
+                            keep["mailboxes/" u ".empty"] = 1
+                        }
+                    }
+                    close(ffile)
+                }
+                {
+                    rel = $0
+                    sub(/^[0-9A-Fa-f]+[[:space:]]+\*?/, "", rel)
+                    if (rel ~ /^(domains|dl|admins)\// || (rel in keep)) {
+                        print $0
+                    }
+                }
+            ' "$sum_tmp" > "$filtered_sum" 2>/dev/null || true
             mv -f -- "$filtered_sum" "$sum_tmp"
         fi
         if [[ -s "$sum_tmp" ]]; then
@@ -126,9 +154,10 @@ zb_write_manifest() {
     local cp_from="$8"
     local cp_to="$9"
 
-    local dom_cnt=0 acc_cnt=0 dl_cnt=0 arch_cnt=0 empty_cnt=0 total_bytes=0
+    local dom_cnt=0 acc_cnt=0 dl_cnt=0 arch_cnt=0 empty_cnt=0 fail_acc_cnt=0 total_bytes=0
     [[ -f "$snap_dir/domains/domains.txt" ]] && dom_cnt="$(wc -l < "$snap_dir/domains/domains.txt" | awk '{print $1}')"
     [[ -f "$snap_dir/accounts/active_accounts.txt" ]] && acc_cnt="$(wc -l < "$snap_dir/accounts/active_accounts.txt" | awk '{print $1}')"
+    [[ -f "$snap_dir/accounts/failed_accounts.txt" ]] && fail_acc_cnt="$(wc -l < "$snap_dir/accounts/failed_accounts.txt" | awk '{print $1}')"
     [[ -f "$snap_dir/dl/distribution_lists.txt" ]] && dl_cnt="$(wc -l < "$snap_dir/dl/distribution_lists.txt" | awk '{print $1}')"
 
     shopt -s nullglob
@@ -158,6 +187,7 @@ zb_write_manifest() {
         printf 'dl_count=%s\n' "$dl_cnt"
         printf 'archives_count=%s\n' "$arch_cnt"
         printf 'empty_delta_count=%s\n' "$empty_cnt"
+        printf 'failed_accounts_count=%s\n' "$fail_acc_cnt"
         printf 'total_bytes=%s\n' "$total_bytes"
         printf '# --- sha256 ---\n'
         (
@@ -576,7 +606,8 @@ zb_export_metadata_stage() {
     local scope_mode="$2"
     local scope_values="$3"
 
-    mkdir -p -m 700 -- \
+    zb_mkdir_secure \
+        "$stage_dir" \
         "$stage_dir/domains" \
         "$stage_dir/admins" \
         "$stage_dir/dl" \
@@ -586,7 +617,7 @@ zb_export_metadata_stage() {
         "$stage_dir/aliases" \
         "$stage_dir/signatures" \
         "$stage_dir/filters" \
-        "$stage_dir/mailboxes"
+        "$stage_dir/mailboxes" || return 1
 
     zb_log "Exporting domains, administrators, and distribution lists..."
     local all_doms
@@ -620,17 +651,62 @@ zb_export_metadata_stage() {
     fi
     rm -f -- "$all_doms"
 
-    local dom
+    # Batch-export domains via 1 single `zmprov -l -f` JVM when multiple domains exist
+    local dom dom_total=0
+    if [[ -s "$stage_dir/domains/domains.txt" ]]; then
+        dom_total="$(wc -l < "$stage_dir/domains/domains.txt" | awk '{print $1}')"
+    fi
+    if (( dom_total > 1 )); then
+        local dom_bin dom_bout
+        dom_bin="$(mktemp "$ZB_RUN_DIR/.dom_batch.XXXXXX")" || return 1
+        dom_bout="$(mktemp "$ZB_RUN_DIR/.dom_bout.XXXXXX")" || { rm -f -- "$dom_bin"; return 1; }
+        awk 'NF { print "gd " $1 }' "$stage_dir/domains/domains.txt" > "$dom_bin"
+        zmprov -l -f "$dom_bin" </dev/null > "$dom_bout" 2>/dev/null || true
+        if [[ -s "$dom_bout" ]]; then
+            awk -v dom_file="$stage_dir/domains/domains.txt" -v out_dir="$stage_dir/domains" '
+                BEGIN {
+                    while ((getline d < dom_file) > 0) {
+                        sub(/\r$/, "", d)
+                        if (d != "") wanted[d] = 1
+                    }
+                    close(dom_file)
+                    cur_out = ""
+                }
+                {
+                    line = $0
+                    sub(/\r$/, "", line)
+                    sub(/^(prov>[[:space:]]*)+/, "", line)
+                    if (line ~ /^gd[[:space:]]+/) next
+                    if (line ~ /^# name /) {
+                        if (cur_out != "") close(cur_out)
+                        split(line, parts, /[[:space:]]+/)
+                        if (parts[3] != "" && (parts[3] in wanted)) {
+                            cur_out = out_dir "/" parts[3] ".ldif"
+                            print line > cur_out
+                        } else {
+                            cur_out = ""
+                        }
+                        next
+                    }
+                    if (cur_out != "") print line > cur_out
+                }
+                END { if (cur_out != "") close(cur_out) }
+            ' "$dom_bout"
+        fi
+        rm -f -- "$dom_bin" "$dom_bout"
+    fi
     while IFS= read -r dom <&3; do
         [[ -n "$dom" ]] || continue
-        zmprov -l gd "$dom" > "$stage_dir/domains/${dom}.ldif" 2>/dev/null || return 1
+        if [[ ! -s "$stage_dir/domains/${dom}.ldif" ]]; then
+            zmprov -l gd "$dom" </dev/null > "$stage_dir/domains/${dom}.ldif" 2>/dev/null || return 1
+        fi
     done 3< "$stage_dir/domains/domains.txt"
 
-    zmprov -l gaaa 2>/dev/null | tr -d '\r' | LC_ALL=C sort -u > "$stage_dir/admins/admins.txt" || true
+    zmprov -l gaaa </dev/null 2>/dev/null | tr -d '\r' | LC_ALL=C sort -u > "$stage_dir/admins/admins.txt" || true
 
     local all_dls
     all_dls="$(mktemp "$ZB_RUN_DIR/.dls.XXXXXX")" || return 1
-    zmprov -l gadl 2>/dev/null | tr -d '\r' | LC_ALL=C sort -u > "$all_dls" || true
+    zmprov -l gadl </dev/null 2>/dev/null | tr -d '\r' | LC_ALL=C sort -u > "$all_dls" || true
     : > "$stage_dir/dl/distribution_lists.txt"
     local dl
     while IFS= read -r dl <&3; do
@@ -640,15 +716,66 @@ zb_export_metadata_stage() {
             grep -Fxq -- "$dl_dom" "$stage_dir/domains/domains.txt" || continue
         fi
         printf '%s\n' "$dl" >> "$stage_dir/dl/distribution_lists.txt"
-        zmprov -l gdl "$dl" > "$stage_dir/dl/${dl}.ldif" 2>/dev/null || true
-        # Extract structured DL attributes, aliases, and members from LDIF
-        zb_extract_dl_artifacts "$stage_dir/dl/${dl}.ldif" "$stage_dir" "$dl" || true
-        # Fallback to gdlm only if members were not already populated by gdl
-        if [[ ! -s "$stage_dir/dl/${dl}.members" ]]; then
-            zmprov -l gdlm "$dl" 2>/dev/null | tr -d '\r' | awk '!/^#/ && /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z][A-Za-z]+$/' > "$stage_dir/dl/${dl}.members" || true
-        fi
     done 3< "$all_dls"
     rm -f -- "$all_dls"
+
+    # Batch-export Distribution Lists via 1 single `zmprov -l -f` JVM when multiple DLs exist
+    local dl_total=0
+    if [[ -s "$stage_dir/dl/distribution_lists.txt" ]]; then
+        dl_total="$(wc -l < "$stage_dir/dl/distribution_lists.txt" | awk '{print $1}')"
+    fi
+    if (( dl_total > 1 )); then
+        local dl_bin dl_bout
+        dl_bin="$(mktemp "$ZB_RUN_DIR/.dl_batch.XXXXXX")" || return 1
+        dl_bout="$(mktemp "$ZB_RUN_DIR/.dl_bout.XXXXXX")" || { rm -f -- "$dl_bin"; return 1; }
+        awk 'NF { print "gdl " $1 }' "$stage_dir/dl/distribution_lists.txt" > "$dl_bin"
+        zmprov -l -f "$dl_bin" </dev/null > "$dl_bout" 2>/dev/null || true
+        if [[ -s "$dl_bout" ]]; then
+            awk -v dl_file="$stage_dir/dl/distribution_lists.txt" -v out_dir="$stage_dir/dl" '
+                BEGIN {
+                    while ((getline g < dl_file) > 0) {
+                        sub(/\r$/, "", g)
+                        if (g != "") wanted[g] = 1
+                    }
+                    close(dl_file)
+                    cur_out = ""
+                }
+                {
+                    line = $0
+                    sub(/\r$/, "", line)
+                    sub(/^(prov>[[:space:]]*)+/, "", line)
+                    if (line ~ /^gdl[[:space:]]+/) next
+                    if (line ~ /^# (distributionList|name) /) {
+                        if (cur_out != "") close(cur_out)
+                        split(line, parts, /[[:space:]]+/)
+                        if (parts[3] != "" && (parts[3] in wanted)) {
+                            cur_out = out_dir "/" parts[3] ".ldif"
+                            print line > cur_out
+                        } else {
+                            cur_out = ""
+                        }
+                        next
+                    }
+                    if (cur_out != "") print line > cur_out
+                }
+                END { if (cur_out != "") close(cur_out) }
+            ' "$dl_bout"
+        fi
+        rm -f -- "$dl_bin" "$dl_bout"
+    fi
+
+    while IFS= read -r dl <&3; do
+        [[ -n "$dl" ]] || continue
+        if [[ ! -s "$stage_dir/dl/${dl}.ldif" ]]; then
+            zmprov -l gdl "$dl" </dev/null > "$stage_dir/dl/${dl}.ldif" 2>/dev/null || true
+        fi
+        # Extract structured DL attributes, aliases, and members from LDIF
+        zb_extract_dl_artifacts "$stage_dir/dl/${dl}.ldif" "$stage_dir" "$dl" || true
+        # Fallback to gdlm only if members were not already populated by gdl (and DL is not explicitly empty)
+        if [[ ! -s "$stage_dir/dl/${dl}.members" ]] && ! grep -q 'memberCount=0' "$stage_dir/dl/${dl}.ldif" 2>/dev/null; then
+            zmprov -l gdlm "$dl" </dev/null 2>/dev/null | tr -d '\r' | awk '!/^#/ && /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z][A-Za-z]+$/' > "$stage_dir/dl/${dl}.members" || true
+        fi
+    done 3< "$stage_dir/dl/distribution_lists.txt"
 
     local all_acc
     all_acc="$(mktemp "$ZB_RUN_DIR/.all_acc.XXXXXX")" || return 1
@@ -778,6 +905,44 @@ zb_export_metadata_stage() {
     return 0
 }
 
+# Identify accounts in acc_file that do NOT yet have any mailbox archive (.tgz or .empty)
+# in any prior step of the active chain (e.g. newly created accounts or accounts whose
+# mailbox export failed on a prior partial-success step), so they are exported as `full`.
+zb_find_unarchived_chain_accounts() {
+    local acc_file="$1"
+    local out_file="$2"
+    shift 2
+    local -a prior_dirs=("$@")
+
+    : > "$out_file"
+    [[ -s "$acc_file" ]] || return 0
+    (( ${#prior_dirs[@]} > 0 )) || return 0
+
+    local archived_tmp
+    archived_tmp="$(mktemp "$ZB_RUN_DIR/.chain_arch_accs.XXXXXX")" || return 0
+    local d f base_acc
+    shopt -s nullglob
+    for d in "${prior_dirs[@]}"; do
+        [[ -d "$d/mailboxes" ]] || continue
+        for f in "$d/mailboxes"/*.tgz "$d/mailboxes"/*.empty; do
+            base_acc="${f##*/}"
+            base_acc="${base_acc%.tgz}"
+            base_acc="${base_acc%.empty}"
+            [[ -n "$base_acc" ]] && printf '%s\n' "$base_acc" >> "$archived_tmp"
+        done
+    done
+    shopt -u nullglob
+
+    if [[ -s "$archived_tmp" ]]; then
+        LC_ALL=C sort -u -o "$archived_tmp" "$archived_tmp"
+        grep -Fvxf "$archived_tmp" "$acc_file" > "$out_file" 2>/dev/null || true
+    else
+        cp -f -- "$acc_file" "$out_file"
+    fi
+    rm -f -- "$archived_tmp"
+    return 0
+}
+
 # Single account worker invoked in background for parallel mailbox export
 zb_backup_mailbox_worker() {
     # Close inherited lock FD 9 and saved stdio FDs 7/8 so workers never hold operation.lock open
@@ -790,17 +955,27 @@ zb_backup_mailbox_worker() {
     local cp_from="$6"
     local auth_cfg="$7"
     local fail_dir="$8"
+    local promoted_full="${9:-0}"
 
     local out_tgz="$stage_dir/mailboxes/${email}.tgz"
-    if zb_export_mailbox_archive "$email" "$out_tgz" "$step_type" "$cp_from" "$auth_cfg"; then
+    local exp_rc=0
+    zb_export_mailbox_archive "$email" "$out_tgz" "$step_type" "$cp_from" "$auth_cfg" || exp_rc=$?
+    if (( exp_rc == 0 )); then
         : > "$fail_dir/${idx}.ok"
         if [[ -f "$out_tgz" ]]; then
             local sz
             sz="$(wc -c < "$out_tgz" | awk '{print $1}')"
-            zb_log "  [OK] ($idx/$total) $email ($(zb_human_bytes "$sz"))"
+            if (( promoted_full == 1 )); then
+                zb_log "  [OK] ($idx/$total) $email ($(zb_human_bytes "$sz") - initial full for new/unarchived account)"
+            else
+                zb_log "  [OK] ($idx/$total) $email ($(zb_human_bytes "$sz"))"
+            fi
         else
             zb_log "  [OK] ($idx/$total) $email (incremental: no new items)"
         fi
+    elif (( exp_rc == 2 )); then
+        printf '%s\n' "$email" > "$fail_dir/${idx}.gone"
+        zb_log "  [WARN] ($idx/$total) $email - account deleted during backup, skipping"
     else
         local reason_sfx=""
         [[ -n "${ZB_LAST_EXPORT_ERR:-}" ]] && reason_sfx=" [${ZB_LAST_EXPORT_ERR}]"
@@ -814,6 +989,10 @@ zb_export_mailboxes_parallel() {
     local step_type="$2"
     local cp_from="$3"
     local parallel_limit="$4"
+    local force_full_accs_file="${5:-}"
+
+    ZB_MBOX_PARTIAL_FAIL_COUNT=0
+    ZB_MBOX_PARTIAL_FAIL_LIST=""
 
     local acc_file="$stage_dir/accounts/active_accounts.txt"
     local total
@@ -822,6 +1001,7 @@ zb_export_mailboxes_parallel() {
     # Pre-detect and export port, scheme & host configuration once so background worker subshells
     # never repeatedly spawn `zmprov` or `zmhostname` processes (eliminating 350+ JVM invocations)
     export ZB_SERVER_HOST="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
+    export ZB_SOAP_SSL_CACHE_ALLOW=1
     zb_resolve_rest_endpoint
     export ZB_ADMIN_PORT="$(zb_detect_admin_port)"
 
@@ -830,6 +1010,9 @@ zb_export_mailboxes_parallel() {
 
     local fail_dir
     fail_dir="$(mktemp -d "$ZB_RUN_DIR/.workers_fail.XXXXXX")" || return 1
+
+    local same_zimbra_fs=0
+    zb_same_filesystem "$stage_dir" "$ZB_ZIMBRA_HOME" && same_zimbra_fs=1 || true
 
     zb_log "Exporting mailboxes ($step_type) for $total account(s) with $parallel_limit parallel worker(s)..."
 
@@ -857,8 +1040,8 @@ zb_export_mailboxes_parallel() {
             fi
         fi
 
-        # Re-check free disk space every 10 accounts so large runs never fill the filesystem
-        if (( idx > 1 && (idx - 1) % 10 == 0 )); then
+        # Re-check free disk space on EVERY account when sharing /opt/zimbra disk, or every 10 accounts otherwise
+        if (( same_zimbra_fs == 1 || (idx > 1 && (idx - 1) % 10 == 0) )); then
             if ! zb_check_disk_space "$stage_dir" "$DISK_WARN_PERCENT" "$DISK_MIN_FREE_MB"; then
                 zb_terminate_active_workers
                 rm -rf -- "$fail_dir"
@@ -872,7 +1055,18 @@ zb_export_mailboxes_parallel() {
             zb_ensure_auth_cfg 1 || true
         fi
 
-        zb_backup_mailbox_worker "$idx" "$total" "$email" "$stage_dir" "$step_type" "$cp_from" "${ZB_AUTH_CFG_FILE:-}" "$fail_dir" &
+        local acct_step_type="$step_type"
+        local acct_cp_from="$cp_from"
+        local acct_promoted=0
+        if [[ "$step_type" == "incr" && -n "$force_full_accs_file" && -s "$force_full_accs_file" ]]; then
+            if grep -Fxq -- "$email" "$force_full_accs_file"; then
+                acct_step_type="full"
+                acct_cp_from="0"
+                acct_promoted=1
+            fi
+        fi
+
+        zb_backup_mailbox_worker "$idx" "$total" "$email" "$stage_dir" "$acct_step_type" "$acct_cp_from" "${ZB_AUTH_CFG_FILE:-}" "$fail_dir" "$acct_promoted" &
         pids+=("$!")
         ZB_ACTIVE_WORKER_PIDS=("${pids[@]}")
 
@@ -902,21 +1096,61 @@ zb_export_mailboxes_parallel() {
     ZB_ACTIVE_WORKER_PIDS=()
 
     shopt -s nullglob
+    local -a oks=("$fail_dir"/*.ok)
     local -a fails=("$fail_dir"/*.fail)
+    local -a gones=("$fail_dir"/*.gone)
     shopt -u nullglob
+
+    # Prune accounts that were deleted on Zimbra mid-backup so active_accounts.txt & manifest remain consistent
+    if (( ${#gones[@]} > 0 )); then
+        local gone_list_tmp kept_acc_tmp gone_em
+        gone_list_tmp="$(mktemp "$ZB_RUN_DIR/.gone_accs.XXXXXX")"
+        kept_acc_tmp="$(mktemp "$ZB_RUN_DIR/.kept_accs.XXXXXX")"
+        cat "$fail_dir"/*.gone > "$gone_list_tmp"
+        grep -Fvxf "$gone_list_tmp" "$acc_file" > "$kept_acc_tmp" || true
+        mv -f -- "$kept_acc_tmp" "$acc_file"
+        while IFS= read -r gone_em; do
+            [[ -n "$gone_em" ]] || continue
+            rm -f -- \
+                "$stage_dir/accounts/${gone_em}.ldif" \
+                "$stage_dir/passwords/${gone_em}.shadow" \
+                "$stage_dir/attributes/${gone_em}.attrs" \
+                "$stage_dir/aliases/${gone_em}.txt" \
+                "$stage_dir/signatures/${gone_em}.sigs" \
+                "$stage_dir/filters/${gone_em}.sieve" \
+                "$stage_dir/filters/${gone_em}.out.sieve" \
+                "$stage_dir/mailboxes/${gone_em}.tgz" \
+                "$stage_dir/mailboxes/${gone_em}.empty" 2>/dev/null || true
+        done < "$gone_list_tmp"
+        rm -f -- "$gone_list_tmp"
+    fi
+
+    local ok_cnt="${#oks[@]}"
     local fail_cnt="${#fails[@]}"
     if (( fail_cnt > 0 || aborted_fast == 1 )); then
         local failed_emails=""
         if (( fail_cnt > 0 )); then
             failed_emails="$(cat "$fail_dir"/*.fail | tr '\n' ' ')"
+            failed_emails="$(zb_trim "$failed_emails")"
         fi
+        if (( aborted_fast == 1 || ok_cnt == 0 || "${ZB_STRICT_MAILBOX_FAIL:-0}" == "1" )); then
+            rm -rf -- "$fail_dir"
+            if (( aborted_fast == 1 )); then
+                zb_err "Mailbox export aborted early (fail-fast after ${fail_cnt}/${total} consecutive failures): ${failed_emails}"
+            else
+                zb_err "Mailbox export failed for ${fail_cnt}/${total} account(s): ${failed_emails}"
+            fi
+            return 1
+        fi
+
+        # Partial-success tolerance: preserve all healthy account backups, record failed accounts,
+        # alert admin with [WARN], and automatically retry failed accounts as Full on next run.
+        cat "$fail_dir"/*.fail | LC_ALL=C sort -u > "$stage_dir/accounts/failed_accounts.txt"
         rm -rf -- "$fail_dir"
-        if (( aborted_fast == 1 )); then
-            zb_err "Mailbox export aborted early (fail-fast after ${fail_cnt}/${total} consecutive failures): ${failed_emails}"
-        else
-            zb_err "Mailbox export failed for ${fail_cnt}/${total} account(s): ${failed_emails}"
-        fi
-        return 1
+        ZB_MBOX_PARTIAL_FAIL_COUNT="$fail_cnt"
+        ZB_MBOX_PARTIAL_FAIL_LIST="$failed_emails"
+        zb_log "WARNING: Partial mailbox export (${ok_cnt} succeeded, ${fail_cnt} failed: ${failed_emails}). Keeping ${ok_cnt} valid mailbox backup(s); failed account(s) will auto-retry as Full on next run."
+        return 0
     fi
 
     rm -rf -- "$fail_dir"
@@ -1092,7 +1326,7 @@ zb_synthesize_mailboxes_parallel() {
     shift 2
     local -a src_dirs=("$@")
 
-    mkdir -p -m 700 -- "$stage_dir/mailboxes" || return 1
+    zb_mkdir_secure "$stage_dir/mailboxes" || return 1
     local acc_file="$stage_dir/accounts/active_accounts.txt"
     if [[ ! -s "$acc_file" ]]; then
         local d f acc
@@ -1108,7 +1342,7 @@ zb_synthesize_mailboxes_parallel() {
             done
             shopt -u nullglob
         done
-        mkdir -p -m 700 -- "$stage_dir/accounts"
+        zb_mkdir_secure "$stage_dir/accounts" || return 1
         LC_ALL=C sort -u -o "$stage_dir/accounts/active_accounts.txt" "$tmp_acc"
         rm -f -- "$tmp_acc"
     fi
@@ -1123,6 +1357,9 @@ zb_synthesize_mailboxes_parallel() {
     local fail_dir
     fail_dir="$(mktemp -d "$ZB_RUN_DIR/.synth_fail.XXXXXX")" || return 1
 
+    local same_synth_fs=0
+    zb_same_filesystem "$stage_dir" "$ZB_ZIMBRA_HOME" && same_synth_fs=1 || true
+
     zb_log "Synthesizing mailboxes for $total account(s) using $parallel_limit parallel worker(s)..."
 
     local -a pids=()
@@ -1131,7 +1368,7 @@ zb_synthesize_mailboxes_parallel() {
         [[ -n "$email" ]] || continue
         idx=$((idx + 1))
 
-        if (( idx > 1 && (idx - 1) % 10 == 0 )); then
+        if (( same_synth_fs == 1 || (idx > 1 && (idx - 1) % 10 == 0) )); then
             if ! zb_check_disk_space "$stage_dir" "$DISK_WARN_PERCENT" "$DISK_MIN_FREE_MB"; then
                 zb_terminate_active_workers
                 rm -rf -- "$fail_dir"
@@ -1242,10 +1479,15 @@ zb_ffi_prune_and_merge() {
         fi
         [[ -n "$incr_stamp" ]] || incr_stamp="$(date '+%d-%m-%Y')"
 
+        if ! zb_check_disk_space "$job_root" "$DISK_WARN_PERCENT" "$DISK_MIN_FREE_MB"; then
+            zb_err "FFI merge aborted: insufficient free disk space in $job_root"
+            return 1
+        fi
+
         local stage_dir="$job_root/.pending.merge_ffi.$$"
         ZB_ACTIVE_MERGE_DIR="$stage_dir"
         rm -rf -- "$stage_dir"
-        mkdir -p -m 700 -- "$stage_dir" || return 1
+        zb_mkdir_secure "$stage_dir" || return 1
 
         # 1. Copy latest metadata snapshot from oldest_incr (since incremental holds full LDAP state at that checkpoint)
         local meta_sub
@@ -1375,17 +1617,26 @@ zb_execute_synthetic_full_stage() {
     fi
 
     # 3. Pull interim delta from Zimbra inside stage_dir so cleanup_job_run removes it on abort
+    #    (any brand-new or previously failed unarchived account in the chain automatically exports Full)
     local delta_stage="$stage_dir/.pending_delta.$$"
     rm -rf -- "$delta_stage"
-    mkdir -p -m 700 -- "$delta_stage/accounts" "$delta_stage/mailboxes" || return 1
+    zb_mkdir_secure "$delta_stage" "$delta_stage/accounts" "$delta_stage/mailboxes" || return 1
     cp -f -- "$stage_dir/accounts/active_accounts.txt" "$delta_stage/accounts/active_accounts.txt"
+    local sfb_force_full_accs="$delta_stage/accounts/.force_full.txt"
+    zb_find_unarchived_chain_accounts "$delta_stage/accounts/active_accounts.txt" "$sfb_force_full_accs" "${chain_steps[@]}"
 
     zb_log "Pulling incremental delta from live Zimbra since checkpoint ($cp_from)..."
-    if ! zb_export_mailboxes_parallel "$delta_stage" "incr" "$cp_from" "$parallel_limit"; then
+    if ! zb_export_mailboxes_parallel "$delta_stage" "incr" "$cp_from" "$parallel_limit" "$sfb_force_full_accs"; then
         zb_err "Failed to export interim mailbox delta for Synthetic Full backup"
         rm -rf -- "$delta_stage"
         return 1
     fi
+    rm -f -- "$sfb_force_full_accs"
+    if [[ -f "$delta_stage/accounts/failed_accounts.txt" ]]; then
+        cp -f -- "$delta_stage/accounts/failed_accounts.txt" "$stage_dir/accounts/failed_accounts.txt"
+    fi
+    # Sync active_accounts.txt in case an account was deleted mid-backup during delta_stage
+    cp -f -- "$delta_stage/accounts/active_accounts.txt" "$stage_dir/accounts/active_accounts.txt"
 
     # 4. Synthesize all mailboxes from chain steps + interim delta into stage_dir
     local -a all_sources=("${chain_steps[@]}" "$delta_stage")
@@ -1782,6 +2033,7 @@ Reason     : Another backup or restore process is holding operation.lock"
         trap - EXIT INT TERM HUP
         zb_terminate_active_workers
         zb_cleanup_auth_token
+        zb_cleanup_run_dir_temps
         if [[ -n "${stage_dir:-}" && -d "$stage_dir" && ! -L "$stage_dir" ]]; then
             zb_log "Cleaning up incomplete staging directory: $stage_dir"
             rm -rf -- "$stage_dir"
@@ -1827,7 +2079,7 @@ Log File   : ${ZB_CURRENT_LOG}"
 
     job_root="$(zb_job_storage_root)"
     zb_check_no_symlinks "$job_root" || return 1
-    mkdir -p -m 700 -- "$job_root" || return 1
+    zb_mkdir_secure "$job_root" || return 1
     [[ ! -L "$job_root" ]] || { zb_err "Job storage root must not be a symlink: $job_root"; return 1; }
 
     local stamp cp_to final_dir backup_id step_type chain_id chain_seq parent_id cp_from snap_leaf
@@ -1860,7 +2112,7 @@ Log File   : ${ZB_CURRENT_LOG}"
             fi
         fi
         zb_check_no_symlinks "$ZB_PLAN_CHAIN_DIR" || return 1
-        mkdir -p -m 700 -- "$ZB_PLAN_CHAIN_DIR" || return 1
+        zb_mkdir_secure "$ZB_PLAN_CHAIN_DIR" || return 1
         [[ ! -L "$ZB_PLAN_CHAIN_DIR" ]] || { zb_err "Chain directory must not be a symlink: $ZB_PLAN_CHAIN_DIR"; return 1; }
         chain_seq="$ZB_PLAN_SEQ"
         parent_id="$ZB_PLAN_PARENT_ID"
@@ -1886,9 +2138,11 @@ Log File   : ${ZB_CURRENT_LOG}"
         fi
     fi
 
-    mkdir -p -m 700 -- "$stage_dir" || return 1
+    zb_mkdir_secure "$stage_dir" || return 1
 
     local fail_reason=""
+    ZB_MBOX_PARTIAL_FAIL_COUNT=0
+    ZB_MBOX_PARTIAL_FAIL_LIST=""
     if [[ "$step_type" == "synth_full" ]]; then
         if ! zb_execute_synthetic_full_stage "$job_root" "$stage_dir" "$snap_leaf" "$cp_from" "$cp_to" "$PARALLEL_JOBS"; then
             fail_reason="Synthetic Full Backup synthesis failed"
@@ -1896,10 +2150,25 @@ Log File   : ${ZB_CURRENT_LOG}"
     else
         if ! zb_export_metadata_stage "$stage_dir" "$SCOPE_MODE" "$SCOPE_VALUES"; then
             fail_reason="LDAP metadata / account export failed"
-        elif ! zb_export_mailboxes_parallel "$stage_dir" "$step_type" "$cp_from" "$PARALLEL_JOBS"; then
-            fail_reason="One or more mailbox exports failed"
         else
-            zb_write_manifest "$stage_dir" "$backup_id" "$JOB_ID" "$step_type" "$chain_id" "$chain_seq" "$parent_id" "$cp_from" "$cp_to"
+            local incr_force_full_file=""
+            if [[ "$step_type" == "incr" ]]; then
+                local -a cur_chain_steps=()
+                local cs
+                while IFS= read -r cs; do
+                    [[ -n "$cs" ]] && cur_chain_steps+=("$cs")
+                done < <(zb_list_chain_steps "$ZB_PLAN_CHAIN_DIR" "$chain_id")
+                if (( ${#cur_chain_steps[@]} > 0 )); then
+                    incr_force_full_file="$(mktemp "$ZB_RUN_DIR/.incr_ff_accs.XXXXXX")"
+                    zb_find_unarchived_chain_accounts "$stage_dir/accounts/active_accounts.txt" "$incr_force_full_file" "${cur_chain_steps[@]}"
+                fi
+            fi
+            if ! zb_export_mailboxes_parallel "$stage_dir" "$step_type" "$cp_from" "$PARALLEL_JOBS" "$incr_force_full_file"; then
+                fail_reason="One or more mailbox exports failed"
+            else
+                zb_write_manifest "$stage_dir" "$backup_id" "$JOB_ID" "$step_type" "$chain_id" "$chain_seq" "$parent_id" "$cp_from" "$cp_to"
+            fi
+            [[ -n "$incr_force_full_file" ]] && rm -f -- "$incr_force_full_file"
         fi
     fi
 
@@ -1936,6 +2205,9 @@ Log File   : ${ZB_CURRENT_LOG}"
     # Remote FTP / SFTP upload hook (if enabled for this job)
     local ftp_line=""
     local notify_tag="ok"
+    if (( ZB_MBOX_PARTIAL_FAIL_COUNT > 0 )); then
+        notify_tag="warn"
+    fi
     local job_ftp_enabled="${FTP_UPLOAD:-${FTP_ENABLED:-no}}"
     if [[ "$job_ftp_enabled" == "yes" ]]; then
         local chain_sub=""
@@ -1954,13 +2226,21 @@ Log File   : ${ZB_CURRENT_LOG}"
     fi
 
     zb_log "============================================================"
-    zb_log "COMPLETED JOB '$JOB_ID' (${display_mode}) | Accounts: ${MF_ACCOUNTS_COUNT} | Size: ${human_sz} | Duration: ${duration_sec}s"
+    if (( ZB_MBOX_PARTIAL_FAIL_COUNT > 0 )); then
+        zb_log "COMPLETED JOB '$JOB_ID' WITH WARNINGS (${display_mode}) | Accounts: ${MF_ACCOUNTS_COUNT} (${ZB_MBOX_PARTIAL_FAIL_COUNT} failed) | Size: ${human_sz} | Duration: ${duration_sec}s"
+    else
+        zb_log "COMPLETED JOB '$JOB_ID' (${display_mode}) | Accounts: ${MF_ACCOUNTS_COUNT} | Size: ${human_sz} | Duration: ${duration_sec}s"
+    fi
     zb_log "Location: $final_dir"
     [[ -n "$ftp_line" ]] && zb_log "$ftp_line"
     zb_log "============================================================"
 
     local notify_title="Job '${JOB_NAME:-$JOB_ID}' (${display_mode}) completed - ${MF_ACCOUNTS_COUNT} accounts, ${human_sz}"
-    if [[ "$notify_tag" == "warn" ]]; then
+    if (( ZB_MBOX_PARTIAL_FAIL_COUNT > 0 )); then
+        local ok_accs=$(( MF_ACCOUNTS_COUNT - ZB_MBOX_PARTIAL_FAIL_COUNT ))
+        (( ok_accs < 0 )) && ok_accs=0
+        notify_title="Job '${JOB_NAME:-$JOB_ID}' (${display_mode}) completed with warnings - ${ok_accs}/${MF_ACCOUNTS_COUNT} OK, ${ZB_MBOX_PARTIAL_FAIL_COUNT} failed"
+    elif [[ "$notify_tag" == "warn" ]]; then
         notify_title="Job '${JOB_NAME:-$JOB_ID}' (${display_mode}) completed (remote upload failed)"
     fi
 
@@ -1971,10 +2251,20 @@ Log File   : ${ZB_CURRENT_LOG}"
 
     local notify_body="Job Name       : ${JOB_NAME:-$JOB_ID}
 Backup Mode    : ${display_mode}
-Accounts       : ${MF_ACCOUNTS_COUNT} (new/changed: ${MF_ARCHIVES_COUNT}, unchanged: ${MF_EMPTY_DELTA_COUNT})
+Accounts       : ${MF_ACCOUNTS_COUNT} (new/changed: ${MF_ARCHIVES_COUNT}, unchanged: ${MF_EMPTY_DELTA_COUNT})"
+    if (( ZB_MBOX_PARTIAL_FAIL_COUNT > 0 )); then
+        notify_body="${notify_body}
+Failed Accounts: ${ZB_MBOX_PARTIAL_FAIL_COUNT} (${ZB_MBOX_PARTIAL_FAIL_LIST})
+Self-Healing   : Failed account(s) will automatically export Full on next run"
+    fi
+    notify_body="${notify_body}
 Total Size     : ${human_sz}
 Duration       : ${dur_desc}
 Local Path     : ${final_dir}"
+    if (( ZB_MBOX_PARTIAL_FAIL_COUNT > 0 )); then
+        notify_body="${notify_body}
+Log File       : ${ZB_CURRENT_LOG}"
+    fi
 
     if [[ -n "$ftp_line" ]]; then
         notify_body="${notify_body}
@@ -2007,6 +2297,7 @@ zb_run_adhoc_users() (
         trap - EXIT INT TERM HUP
         zb_terminate_active_workers
         zb_cleanup_auth_token
+        zb_cleanup_run_dir_temps
         if [[ -n "${stage_dir:-}" && -d "$stage_dir" && ! -L "$stage_dir" ]]; then
             rm -rf -- "$stage_dir"
         fi
@@ -2035,7 +2326,7 @@ zb_run_adhoc_users() (
         adhoc_root="$base_dir/account"
     fi
     zb_check_no_symlinks "$adhoc_root" || return 1
-    mkdir -p -m 700 -- "$adhoc_root" || return 1
+    zb_mkdir_secure "$adhoc_root" || return 1
     [[ ! -L "$adhoc_root" ]] || { zb_err "Ad-hoc backup directory must not be a symlink: $adhoc_root"; return 1; }
 
     local -a raw_emails=() clean_emails=()
@@ -2058,7 +2349,7 @@ zb_run_adhoc_users() (
     backup_id="account/${snap_leaf}"
     stage_dir="$adhoc_root/.pending.${snap_leaf}.$$"
 
-    mkdir -p -m 700 -- "$stage_dir"
+    zb_mkdir_secure "$stage_dir" || return 1
     zb_log "Starting ad-hoc Full backup for account(s): $emails_csv"
     if ! zb_export_metadata_stage "$stage_dir" "accounts" "$emails_csv"; then
         zb_notify "error" "Ad-hoc account backup FAILED for: $emails_csv" \

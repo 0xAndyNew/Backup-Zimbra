@@ -10,7 +10,15 @@ ZB_AUTH_TOKEN_TIME=0
 ZB_AUTH_TOKEN_USES=0
 ZB_LAST_EXPORT_ERR=""
 ZB_SOAP_SSL_WARNED=0
+ZB_SOAP_SSL_BROKEN="${ZB_SOAP_SSL_BROKEN:-0}"
+ZB_SOAP_SSL_CACHE_ALLOW="${ZB_SOAP_SSL_CACHE_ALLOW:-0}"
 ZB_ZMPROV_USE_LDAP=0
+ZB_PORTS_LOADED=0
+ZB_CFG_ADMIN_PORT=""
+ZB_CFG_SSL_PORT=""
+ZB_CFG_PROXY_SSL_PORT=""
+ZB_CFG_HTTP_PORT=""
+ZB_CFG_PROXY_HTTP_PORT=""
 
 zb_xml_escape() {
     local s="${1-}"
@@ -64,6 +72,77 @@ zb_require_zimbra_cli() {
     return 0
 }
 
+# Load server + global port configuration in a single `zmprov -l -f` batch JVM call
+# instead of spawning 5-8 separate `zmprov -l gs/gcf` processes before each backup/restore.
+zb_load_zimbra_ports_once() {
+    (( ZB_PORTS_LOADED == 1 )) && return 0
+    local srv_host="${ZB_SERVER_HOST:-}"
+    [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
+
+    local p_in="" p_out="" parsed_ports=""
+    zb_ensure_state_dirs 2>/dev/null || true
+    if [[ -d "${ZB_RUN_DIR:-}" && -w "${ZB_RUN_DIR:-}" ]]; then
+        p_in="$(mktemp "$ZB_RUN_DIR/.zmp_ports_in.XXXXXX" 2>/dev/null || printf '')"
+        p_out="$(mktemp "$ZB_RUN_DIR/.zmp_ports_out.XXXXXX" 2>/dev/null || printf '')"
+    fi
+
+    if [[ -n "$p_in" && -n "$p_out" ]]; then
+        {
+            printf 'gs %s zimbraAdminPort zimbraMailSSLPort zimbraMailPort\n' "$srv_host"
+            printf 'gcf zimbraAdminPort zimbraMailSSLPort zimbraMailProxySSLPort zimbraMailPort zimbraMailProxyPort\n'
+        } > "$p_in"
+        zmprov -l -f "$p_in" </dev/null > "$p_out" 2>/dev/null || true
+        if [[ -s "$p_out" ]]; then
+            parsed_ports="$(awk '
+                {
+                    line = $0
+                    sub(/\r$/, "", line)
+                    sub(/^(prov>[[:space:]]*)+/, "", line)
+                    idx = index(line, ":")
+                    if (idx > 1) {
+                        k = substr(line, 1, idx - 1)
+                        v = substr(line, idx + 1)
+                        gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+                        if (v ~ /^[0-9]+$/ && !(k in seen)) {
+                            seen[k] = v
+                        }
+                    }
+                }
+                END {
+                    printf "%s\t%s\t%s\t%s\t%s\n",
+                        (seen["zimbraAdminPort"] ? seen["zimbraAdminPort"] : ""),
+                        (seen["zimbraMailSSLPort"] ? seen["zimbraMailSSLPort"] : ""),
+                        (seen["zimbraMailProxySSLPort"] ? seen["zimbraMailProxySSLPort"] : ""),
+                        (seen["zimbraMailPort"] ? seen["zimbraMailPort"] : ""),
+                        (seen["zimbraMailProxyPort"] ? seen["zimbraMailProxyPort"] : "")
+                }
+            ' "$p_out" 2>/dev/null || true)"
+        fi
+        rm -f -- "$p_in" "$p_out"
+    else
+        rm -f -- "$p_in" "$p_out" 2>/dev/null || true
+    fi
+
+    if [[ -n "$parsed_ports" ]]; then
+        IFS=$'\t' read -r ZB_CFG_ADMIN_PORT ZB_CFG_SSL_PORT ZB_CFG_PROXY_SSL_PORT ZB_CFG_HTTP_PORT ZB_CFG_PROXY_HTTP_PORT <<< "$parsed_ports"
+    fi
+
+    # Fallback if batch output was empty
+    if [[ -z "$ZB_CFG_ADMIN_PORT" && -z "$ZB_CFG_SSL_PORT" && -z "$ZB_CFG_HTTP_PORT" ]]; then
+        ZB_CFG_ADMIN_PORT="$(zmprov -l gs "$srv_host" zimbraAdminPort 2>/dev/null | awk '/^zimbraAdminPort:/ {print $2; exit}')" || true
+        [[ -n "$ZB_CFG_ADMIN_PORT" ]] || ZB_CFG_ADMIN_PORT="$(zmprov -l gcf zimbraAdminPort 2>/dev/null | awk '/^zimbraAdminPort:/ {print $2; exit}')" || true
+        ZB_CFG_SSL_PORT="$(zmprov -l gs "$srv_host" zimbraMailSSLPort 2>/dev/null | awk '/^zimbraMailSSLPort:/ {print $2; exit}')" || true
+        [[ -n "$ZB_CFG_SSL_PORT" ]] || ZB_CFG_SSL_PORT="$(zmprov -l gcf zimbraMailSSLPort 2>/dev/null | awk '/^zimbraMailSSLPort:/ {print $2; exit}')" || true
+        ZB_CFG_PROXY_SSL_PORT="$(zmprov -l gcf zimbraMailProxySSLPort 2>/dev/null | awk '/^zimbraMailProxySSLPort:/ {print $2; exit}')" || true
+        ZB_CFG_HTTP_PORT="$(zmprov -l gs "$srv_host" zimbraMailPort 2>/dev/null | awk '/^zimbraMailPort:/ {print $2; exit}')" || true
+        [[ -n "$ZB_CFG_HTTP_PORT" ]] || ZB_CFG_HTTP_PORT="$(zmprov -l gcf zimbraMailPort 2>/dev/null | awk '/^zimbraMailPort:/ {print $2; exit}')" || true
+        ZB_CFG_PROXY_HTTP_PORT="$(zmprov -l gcf zimbraMailProxyPort 2>/dev/null | awk '/^zimbraMailProxyPort:/ {print $2; exit}')" || true
+    fi
+
+    ZB_PORTS_LOADED=1
+    return 0
+}
+
 zb_detect_admin_port() {
     if [[ -n "${ZB_ADMIN_PORT:-}" ]]; then
         printf '%s' "$ZB_ADMIN_PORT"
@@ -75,12 +154,8 @@ zb_detect_admin_port() {
         return 0
     fi
 
-    local srv_host pa0 pa1
-    srv_host="${ZB_SERVER_HOST:-}"
-    [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
-    pa0="$(zmprov -l gs "$srv_host" zimbraAdminPort 2>/dev/null | awk '/^zimbraAdminPort:/ {print $2; exit}')" || true
-    pa1="$(zmprov -l gcf zimbraAdminPort 2>/dev/null | awk '/^zimbraAdminPort:/ {print $2; exit}')" || true
-    ZB_ADMIN_PORT="${pa0:-${pa1:-7071}}"
+    zb_load_zimbra_ports_once
+    ZB_ADMIN_PORT="${ZB_CFG_ADMIN_PORT:-7071}"
     export ZB_ADMIN_PORT
     printf '%s' "$ZB_ADMIN_PORT"
 }
@@ -100,24 +175,22 @@ zb_resolve_rest_endpoint() {
         return 0
     fi
 
-    local p0 p1 p2 hp0 hp1 hp2 cand srv_host code
+    local cand srv_host code
     srv_host="${ZB_SERVER_HOST:-}"
     [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
-    # Mailbox REST UserServlet (/service/home/) is hosted on zimbraMailSSLPort (default 8443)
-    # or zimbraMailProxySSLPort (default 443), or HTTP zimbraMailPort (8080) / zimbraMailProxyPort (80).
-    p0="$(zmprov -l gs "$srv_host" zimbraMailSSLPort 2>/dev/null | awk '/^zimbraMailSSLPort:/ {print $2; exit}')" || true
-    p1="$(zmprov -l gcf zimbraMailSSLPort 2>/dev/null | awk '/^zimbraMailSSLPort:/ {print $2; exit}')" || true
-    p2="$(zmprov -l gcf zimbraMailProxySSLPort 2>/dev/null | awk '/^zimbraMailProxySSLPort:/ {print $2; exit}')" || true
+    zb_load_zimbra_ports_once
 
     local -a https_cands=()
-    [[ "$p0" =~ ^[0-9]+$ ]] && https_cands+=("$p0")
-    [[ "$p1" =~ ^[0-9]+$ ]] && https_cands+=("$p1")
+    [[ "$ZB_CFG_SSL_PORT" =~ ^[0-9]+$ ]] && https_cands+=("$ZB_CFG_SSL_PORT")
     https_cands+=("8443")
-    [[ "$p2" =~ ^[0-9]+$ ]] && https_cands+=("$p2")
+    [[ "$ZB_CFG_PROXY_SSL_PORT" =~ ^[0-9]+$ ]] && https_cands+=("$ZB_CFG_PROXY_SSL_PORT")
     https_cands+=("443")
 
     local fallback_scheme="" fallback_port=""
+    local -A tried_https=()
     for cand in "${https_cands[@]}"; do
+        [[ -z "${tried_https[$cand]:-}" ]] || continue
+        tried_https["$cand"]=1
         code="$(curl -k -s --connect-timeout 3 --max-time 6 -H "Host: ${srv_host}" -o /dev/null -w '%{http_code}' \
             "https://127.0.0.1:${cand}/service/home/" 2>/dev/null || printf '000')"
         if [[ "$code" =~ ^(200|400|401)$ ]]; then
@@ -133,18 +206,16 @@ zb_resolve_rest_endpoint() {
     done
 
     # Fallback: probe plain HTTP endpoints (for HTTP-only servers with no SSL certificate)
-    hp0="$(zmprov -l gs "$srv_host" zimbraMailPort 2>/dev/null | awk '/^zimbraMailPort:/ {print $2; exit}')" || true
-    hp1="$(zmprov -l gcf zimbraMailPort 2>/dev/null | awk '/^zimbraMailPort:/ {print $2; exit}')" || true
-    hp2="$(zmprov -l gcf zimbraMailProxyPort 2>/dev/null | awk '/^zimbraMailProxyPort:/ {print $2; exit}')" || true
-
     local -a http_cands=()
-    [[ "$hp0" =~ ^[0-9]+$ ]] && http_cands+=("$hp0")
-    [[ "$hp1" =~ ^[0-9]+$ ]] && http_cands+=("$hp1")
+    [[ "$ZB_CFG_HTTP_PORT" =~ ^[0-9]+$ ]] && http_cands+=("$ZB_CFG_HTTP_PORT")
     http_cands+=("8080")
-    [[ "$hp2" =~ ^[0-9]+$ ]] && http_cands+=("$hp2")
+    [[ "$ZB_CFG_PROXY_HTTP_PORT" =~ ^[0-9]+$ ]] && http_cands+=("$ZB_CFG_PROXY_HTTP_PORT")
     http_cands+=("80")
 
+    local -A tried_http=()
     for cand in "${http_cands[@]}"; do
+        [[ -z "${tried_http[$cand]:-}" ]] || continue
+        tried_http["$cand"]=1
         code="$(curl -s --connect-timeout 3 --max-time 6 -H "Host: ${srv_host}" -o /dev/null -w '%{http_code}' \
             "http://127.0.0.1:${cand}/service/home/" 2>/dev/null || printf '000')"
         if [[ "$code" =~ ^(200|400|401)$ ]]; then
@@ -167,7 +238,7 @@ zb_resolve_rest_endpoint() {
     fi
 
     ZB_REST_SCHEME="https"
-    ZB_REST_PORT="${p0:-${p1:-8443}}"
+    ZB_REST_PORT="${ZB_CFG_SSL_PORT:-8443}"
     export ZB_REST_SCHEME ZB_REST_PORT
     return 0
 }
@@ -205,6 +276,70 @@ zb_zmprov_write() {
         return "$rc"
     fi
     zmprov "$@" </dev/null >/dev/null 2>&1
+}
+
+# Execute a batch of single-line whitespace-safe `zmprov` write commands (cd, ca, userPassword,
+# aaa, cdl, adla, adlm, zimbraIsAdminAccount, zimbraAccountStatus) in a single JVM invocation
+# when >=2 commands are queued, automatically handling PKIX fallback and per-line retry on conflict.
+zb_zmprov_batch() {
+    local batch_file="$1"
+    [[ -f "$batch_file" && -s "$batch_file" ]] || return 0
+
+    local line_cnt=0
+    line_cnt="$(awk 'NF && $1 !~ /^#/ { c++ } END { print c+0 }' "$batch_file" 2>/dev/null || printf '0')"
+    (( line_cnt > 0 )) || return 0
+
+    if (( line_cnt == 1 )); then
+        local single_line=""
+        local -a single_args=()
+        while IFS= read -r single_line || [[ -n "$single_line" ]]; do
+            single_line="$(zb_trim "$single_line")"
+            [[ -n "$single_line" && "$single_line" != '#'* ]] || continue
+            read -r -a single_args <<< "$single_line"
+            (( ${#single_args[@]} > 0 )) && zb_zmprov_write "${single_args[@]}"
+            return $?
+        done < "$batch_file"
+        return 0
+    fi
+
+    if (( ZB_ZMPROV_USE_LDAP == 1 )); then
+        if zmprov -l -f "$batch_file" </dev/null >/dev/null 2>&1; then
+            return 0
+        fi
+    else
+        local err_f="" err_txt=""
+        err_f="$(mktemp "$ZB_RUN_DIR/.zmp_berr.XXXXXX" 2>/dev/null || printf '')"
+        if [[ -n "$err_f" ]]; then
+            if zmprov -f "$batch_file" </dev/null >/dev/null 2>"$err_f"; then
+                rm -f -- "$err_f"
+                return 0
+            fi
+            err_txt="$(head -n 3 "$err_f" 2>/dev/null | tr '\r\n' ' ' || true)"
+            rm -f -- "$err_f"
+            if [[ "$err_txt" == *PKIX* || "$err_txt" == *SSLHandshakeException* || "$err_txt" == *CertPathValidatorException* || "$err_txt" == *CertificateException* || "$err_txt" == *ConnectException* ]]; then
+                ZB_ZMPROV_USE_LDAP=1
+                zb_log "WARNING: zmprov SOAP batch failed due to local SSL/PKIX error; switching LDAP restore writes to direct LDAP mode (zmprov -l)."
+                if zmprov -l -f "$batch_file" </dev/null >/dev/null 2>&1; then
+                    return 0
+                fi
+            fi
+        else
+            if zmprov -f "$batch_file" </dev/null >/dev/null 2>&1; then
+                return 0
+            fi
+        fi
+    fi
+
+    # Per-command fallback if one item in the batch had a conflict (e.g. duplicate alias)
+    local b_line=""
+    local -a b_args=()
+    while IFS= read -r b_line || [[ -n "$b_line" ]]; do
+        b_line="$(zb_trim "$b_line")"
+        [[ -n "$b_line" && "$b_line" != '#'* ]] || continue
+        read -r -a b_args <<< "$b_line"
+        (( ${#b_args[@]} > 0 )) && zb_zmprov_write "${b_args[@]}" || true
+    done < "$batch_file"
+    return 0
 }
 
 # Flush Zimbra mailboxd in-memory LDAP cache over curl -k SOAP 1.1 (no Java PKIX dependency)
@@ -247,8 +382,12 @@ zb_flush_zimbra_cache_soap() {
     fresp="$(curl -K "$scfg" --connect-timeout 5 --max-time 15 \
         "https://127.0.0.1:${admin_port}/service/admin/soap" 2>/dev/null || true)"
     if [[ -z "$fresp" && -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
+        fresp="$(curl -K "$scfg" --connect-timeout 5 --max-time 15 \
+            "https://${srv_host}:${admin_port}/service/admin/soap" 2>/dev/null || true)"
+    fi
+    if [[ -z "$fresp" ]]; then
         curl -K "$scfg" --connect-timeout 5 --max-time 15 \
-            "https://${srv_host}:${admin_port}/service/admin/soap" >/dev/null 2>&1 || true
+            "http://127.0.0.1:${admin_port}/service/admin/soap" >/dev/null 2>&1 || true
     fi
     rm -f -- "$scfg" "$sreq"
     return 0
@@ -293,6 +432,10 @@ zb_create_mailbox_subfolder_soap() {
         fi
         rm -f -- "$scfg" "$sreq"
 
+        if [[ "$resp" != *"<CreateFolderResponse"* && "$resp" != *"<folder "* && "$resp" != *"ALREADY_EXISTS"* ]]; then
+            return 1
+        fi
+
         new_id="$(awk '
             match($0, /<folder[^>]*id="[^"]+"/) {
                 s = substr($0, RSTART, RLENGTH)
@@ -307,18 +450,33 @@ zb_create_mailbox_subfolder_soap() {
     return 0
 }
 
+zb_is_soap_ssl_broken() {
+    [[ "${ZB_SOAP_SSL_BROKEN:-0}" == "1" ]] && return 0
+    if [[ "${ZB_SOAP_SSL_CACHE_ALLOW:-0}" == "1" && -n "${ZB_RUN_DIR:-}" && -f "$ZB_RUN_DIR/.soap_ssl_broken" ]]; then
+        ZB_SOAP_SSL_BROKEN=1
+        export ZB_SOAP_SSL_BROKEN
+        return 0
+    fi
+    return 1
+}
+
 zb_cleanup_auth_token() {
     if [[ -n "${ZB_AUTH_CFG_FILE:-}" && -f "$ZB_AUTH_CFG_FILE" ]]; then
         rm -f -- "$ZB_AUTH_CFG_FILE"
     fi
+    if [[ -n "${ZB_RUN_DIR:-}" && -f "$ZB_RUN_DIR/.soap_ssl_broken" ]]; then
+        rm -f -- "$ZB_RUN_DIR/.soap_ssl_broken" 2>/dev/null || true
+    fi
     ZB_AUTH_CFG_FILE=""
     ZB_AUTH_TOKEN_TIME=0
     ZB_AUTH_TOKEN_USES=0
+    ZB_SOAP_SSL_BROKEN=0
+    ZB_SOAP_SSL_CACHE_ALLOW=0
 }
 
 zb_fetch_raw_admin_token() {
     local token="" zmsoap_err_file="" zmsoap_err=""
-    if command -v zmsoap >/dev/null 2>&1; then
+    if ! zb_is_soap_ssl_broken && command -v zmsoap >/dev/null 2>&1; then
         zb_ensure_state_dirs 2>/dev/null || true
         zmsoap_err_file="$(mktemp "$ZB_RUN_DIR/.zmsoap_auth_err.XXXXXX" 2>/dev/null || printf '')"
         if [[ -n "$zmsoap_err_file" ]]; then
@@ -348,10 +506,19 @@ zb_fetch_raw_admin_token() {
     # Succeeds in ~10ms with 0 JVM and works even when local SSL cert fails Java PKIX validation
     # (e.g. expired or untrusted self-signed certificate on localhost:7071).
     if [[ -z "$token" ]] && command -v zmlocalconfig >/dev/null 2>&1; then
-        if [[ -n "$zmsoap_err" && "$ZB_SOAP_SSL_WARNED" == "0" ]]; then
-            if [[ "$zmsoap_err" == *PKIX* || "$zmsoap_err" == *SSLHandshakeException* || "$zmsoap_err" == *CertPathValidatorException* ]]; then
-                ZB_SOAP_SSL_WARNED=1
-                zb_log "WARNING: Local Zimbra SSL certificate failed Java PKIX validation (${zmsoap_err}). Using curl -k SOAP auth; verify/renew certificate with 'zmcertmgr viewdeployedcrt'." >&2
+        if [[ -n "$zmsoap_err" ]]; then
+            if [[ "$zmsoap_err" == *PKIX* || "$zmsoap_err" == *SSLHandshakeException* || "$zmsoap_err" == *CertPathValidatorException* || "$zmsoap_err" == *CertificateException* || "$zmsoap_err" == *ConnectException* ]]; then
+                ZB_SOAP_SSL_BROKEN=1
+                export ZB_SOAP_SSL_BROKEN
+                local already_warned="$ZB_SOAP_SSL_WARNED"
+                if [[ "${ZB_SOAP_SSL_CACHE_ALLOW:-0}" == "1" && -d "${ZB_RUN_DIR:-}" && -w "${ZB_RUN_DIR:-}" ]]; then
+                    [[ -f "$ZB_RUN_DIR/.soap_ssl_broken" ]] && already_warned=1
+                    : > "$ZB_RUN_DIR/.soap_ssl_broken" 2>/dev/null || true
+                fi
+                if [[ "$already_warned" == "0" ]]; then
+                    ZB_SOAP_SSL_WARNED=1
+                    zb_log "WARNING: Local Zimbra SSL certificate failed Java PKIX validation (${zmsoap_err}). Using curl -k SOAP auth; verify/renew certificate with 'zmcertmgr viewdeployedcrt'." >&2
+                fi
             fi
         fi
 
@@ -398,6 +565,10 @@ zb_fetch_raw_admin_token() {
                     resp="$(curl -K "$auth_cfg" --connect-timeout 5 --max-time 15 \
                         "https://${srv_host}:${admin_port}/service/admin/soap" 2>/dev/null || true)"
                 fi
+                if [[ -z "$resp" ]]; then
+                    resp="$(curl -K "$auth_cfg" --connect-timeout 5 --max-time 15 \
+                        "http://127.0.0.1:${admin_port}/service/admin/soap" 2>/dev/null || true)"
+                fi
                 rm -f -- "$auth_cfg" "$auth_req"
 
                 token="$(awk '
@@ -420,6 +591,7 @@ zb_fetch_raw_admin_token() {
 
 # Fetch a delegated user auth token via SOAP DelegateAuthRequest on admin port 7071
 # so curl can stream the user's mailbox (/service/home/) natively at wire speed with 0 JVM instances.
+# Exit codes: 0 = token emitted, 2 = account does not exist (NO_SUCH_ACCOUNT), 1 = other failure.
 zb_fetch_delegated_token() {
     local email="$1"
     local admin_tok="${2:-}"
@@ -436,7 +608,8 @@ zb_fetch_delegated_token() {
     fi
     zb_ensure_state_dirs || return 1
 
-    local soap_cfg="" soap_req=""
+    local soap_cfg="" soap_req="" esc_email=""
+    esc_email="$(zb_xml_escape "$email")"
     soap_cfg="$(mktemp "$ZB_RUN_DIR/.soap_cfg.XXXXXX" 2>/dev/null || printf '')"
     soap_req="$(mktemp "$ZB_RUN_DIR/.soap_req.XXXXXX" 2>/dev/null || printf '')"
     [[ -n "$soap_cfg" && -n "$soap_req" ]] || {
@@ -449,7 +622,7 @@ zb_fetch_delegated_token() {
     {
         printf '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">'
         printf '<soap:Header><context xmlns="urn:zimbra"><authToken>%s</authToken></context></soap:Header>' "$admin_tok"
-        printf '<soap:Body><DelegateAuthRequest xmlns="urn:zimbraAdmin"><account by="name">%s</account></DelegateAuthRequest></soap:Body>' "$email"
+        printf '<soap:Body><DelegateAuthRequest xmlns="urn:zimbraAdmin"><account by="name">%s</account></DelegateAuthRequest></soap:Body>' "$esc_email"
         printf '</soap:Envelope>'
     } > "$soap_req"
 
@@ -472,6 +645,11 @@ zb_fetch_delegated_token() {
             --connect-timeout 5 --max-time 15 \
             "https://${srv_host}:${admin_port}/service/admin/soap" 2>/dev/null || true)"
     fi
+    if [[ -z "$resp" ]]; then
+        resp="$(curl -K "$soap_cfg" \
+            --connect-timeout 5 --max-time 15 \
+            "http://127.0.0.1:${admin_port}/service/admin/soap" 2>/dev/null || true)"
+    fi
 
     rm -f -- "$soap_cfg" "$soap_req"
 
@@ -489,8 +667,16 @@ zb_fetch_delegated_token() {
         return 0
     fi
 
-    # Fallback to zmsoap CLI if curl to SOAP port was blocked or timed out
-    if command -v zmsoap >/dev/null 2>&1; then
+    # If Zimbra SoapServlet already answered with an explicit SOAP Fault, do NOT waste CPU spawning a Java zmsoap JVM
+    if [[ "$resp" == *"NO_SUCH_ACCOUNT"* ]]; then
+        return 2
+    fi
+    if [[ "$resp" == *"Fault>"* || "$resp" == *":Fault"* ]]; then
+        return 1
+    fi
+
+    # Fallback to zmsoap CLI ONLY if curl could not reach SOAP (empty/non-SOAP response) and SSL is healthy
+    if [[ -z "$resp" ]] && ! zb_is_soap_ssl_broken && command -v zmsoap >/dev/null 2>&1; then
         local zmsoap_xml=""
         zmsoap_xml="$(zmsoap -z -v "/DelegateAuthRequest/account@by=name=${email}" 2>/dev/null || true)"
         user_tok="$(awk '
@@ -512,6 +698,8 @@ zb_fetch_delegated_token() {
 
 zb_ensure_auth_cfg() {
     local force="${1:-0}"
+    ZB_SOAP_SSL_CACHE_ALLOW=1
+    export ZB_SOAP_SSL_CACHE_ALLOW
     local now
     now="$(date +%s)"
     if [[ "$force" != "1" && -n "$ZB_AUTH_CFG_FILE" && -f "$ZB_AUTH_CFG_FILE" ]]; then
@@ -521,7 +709,10 @@ zb_ensure_auth_cfg() {
         fi
     fi
 
-    zb_cleanup_auth_token
+    if [[ -n "${ZB_AUTH_CFG_FILE:-}" && -f "$ZB_AUTH_CFG_FILE" ]]; then
+        rm -f -- "$ZB_AUTH_CFG_FILE"
+        ZB_AUTH_CFG_FILE=""
+    fi
     local token srv_host
     token="$(zb_fetch_raw_admin_token)" || return 1
     srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
@@ -599,7 +790,7 @@ zb_encode_b64_single_line() {
 zb_extract_account_artifacts() {
     local ldif_file="$1" snap_dir="$2" email="$3"
     local out_root="${4:-$snap_dir}"
-    mkdir -p -m 700 -- \
+    zb_mkdir_secure \
         "$out_root/passwords" \
         "$out_root/aliases" \
         "$out_root/filters" \
@@ -659,7 +850,7 @@ zb_extract_account_artifacts() {
 zb_extract_dl_artifacts() {
     local ldif_file="$1" snap_dir="$2" dl="$3"
     local out_root="${4:-$snap_dir}"
-    mkdir -p -m 700 -- "$out_root/dl" || return 1
+    zb_mkdir_secure "$out_root/dl" || return 1
 
     [[ -f "$ldif_file" ]] || return 0
 
@@ -840,7 +1031,7 @@ zb_export_account_signatures() {
 zb_export_signatures_batch() {
     local acc_list_file="$1" sig_out_dir="$2"
     [[ -s "$acc_list_file" ]] || return 0
-    mkdir -p -m 700 -- "$sig_out_dir" || return 1
+    zb_mkdir_secure "$sig_out_dir" || return 1
 
     local cnt=0
     cnt="$(wc -l < "$acc_list_file" | awk '{print $1}')"
@@ -958,6 +1149,7 @@ zb_run_zmmailbox_throttled() {
 # Export mailbox .tgz for full or incremental mode.
 # Returns:
 #   0 -> success (either valid .tgz created, or empty-delta marker created when incremental has 0 items)
+#   2 -> account no longer exists on server (deleted mid-backup: NO_SUCH_ACCOUNT)
 #   1 -> failed after retries
 zb_export_mailbox_archive() {
     local email="$1"
@@ -974,15 +1166,25 @@ zb_export_mailbox_archive() {
 
     local port rest_scheme attempt=1 http_code="" ok=0 empty_delta=0 entry_cnt=""
     local cur_auth_cfg="$auth_cfg" priv_auth_cfg="" uauth_cfg=""
-    local last_http_code="" last_zmm_err="" zmm_rc=0
+    local last_http_code="" last_zmm_err="" zmm_rc=0 del_rc=0
     ZB_LAST_EXPORT_ERR=""
     zb_resolve_rest_endpoint
     port="$ZB_REST_PORT"
     rest_scheme="${ZB_REST_SCHEME:-https}"
 
-    local srv_host=""
+    local srv_host="" acct_host="" ldif_hint=""
     srv_host="${ZB_SERVER_HOST:-}"
     [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
+    if [[ "$out_tgz" == */mailboxes/*.tgz ]]; then
+        ldif_hint="${out_tgz%/mailboxes/*}/accounts/${email}.ldif"
+        if [[ -f "$ldif_hint" ]]; then
+            acct_host="$(awk '/^zimbraMailHost:/ { print $2; exit }' "$ldif_hint" 2>/dev/null | tr -d '\r' || true)"
+        fi
+    fi
+    local eff_host="$srv_host"
+    if [[ -n "$acct_host" && "$acct_host" != "127.0.0.1" && "$acct_host" != "localhost" ]]; then
+        eff_host="$acct_host"
+    fi
 
     local admin_tok="" user_tok=""
     if [[ -n "$auth_cfg" && -f "$auth_cfg" ]]; then
@@ -992,7 +1194,14 @@ zb_export_mailbox_archive() {
         fi
 
         if [[ -n "$admin_tok" ]]; then
-            user_tok="$(zb_fetch_delegated_token "$email" "$admin_tok" 2>/dev/null || true)"
+            del_rc=0
+            user_tok="$(zb_fetch_delegated_token "$email" "$admin_tok" 2>/dev/null)" || del_rc=$?
+            if (( del_rc == 2 )); then
+                if ! zmprov -l ga "$email" zimbraId </dev/null >/dev/null 2>&1; then
+                    ZB_LAST_EXPORT_ERR="NO_SUCH_ACCOUNT"
+                    return 2
+                fi
+            fi
         fi
 
         if [[ -n "$user_tok" ]]; then
@@ -1002,7 +1211,7 @@ zb_export_mailbox_archive() {
                 {
                     printf 'insecure\n'
                     printf 'silent\n'
-                    printf 'header = "Host: %s"\n' "$srv_host"
+                    printf 'header = "Host: %s"\n' "$eff_host"
                     printf 'header = "Cookie: ZM_AUTH_TOKEN=%s; ZM_ADMIN_AUTH_TOKEN=%s"\n' "$user_tok" "$admin_tok"
                 } > "$uauth_cfg"
                 cur_auth_cfg="$uauth_cfg"
@@ -1017,11 +1226,25 @@ zb_export_mailbox_archive() {
             http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
                 --connect-timeout 30 --max-time 7200 \
                 "${rest_scheme}://127.0.0.1:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
-            if [[ "$http_code" == "000" && -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
+            if [[ "$http_code" == "000" && -n "$eff_host" && "$eff_host" != "127.0.0.1" && "$eff_host" != "localhost" ]]; then
                 rm -f -- "$out_tgz"
                 http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
                     --connect-timeout 30 --max-time 7200 \
-                    "${rest_scheme}://${srv_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
+                    "${rest_scheme}://${eff_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
+            elif [[ ( "$http_code" == "404" || "$http_code" == "502" ) && -n "$acct_host" && "$acct_host" != "$srv_host" && "$acct_host" != "127.0.0.1" && "$acct_host" != "localhost" ]]; then
+                rm -f -- "$out_tgz"
+                http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
+                    --connect-timeout 30 --max-time 7200 \
+                    "${rest_scheme}://${acct_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
+            fi
+            if [[ "$http_code" == "404" ]]; then
+                if ! zmprov -l ga "$email" zimbraId </dev/null >/dev/null 2>&1; then
+                    rm -f -- "$out_tgz"
+                    [[ -n "$uauth_cfg" ]] && rm -f -- "$uauth_cfg"
+                    [[ -n "$priv_auth_cfg" ]] && rm -f -- "$priv_auth_cfg"
+                    ZB_LAST_EXPORT_ERR="NO_SUCH_ACCOUNT"
+                    return 2
+                fi
             fi
             if [[ "$http_code" == "401" ]]; then
                 local fresh_tok=""
@@ -1037,14 +1260,14 @@ zb_export_mailbox_archive() {
                             {
                                 printf 'insecure\n'
                                 printf 'silent\n'
-                                printf 'header = "Host: %s"\n' "$srv_host"
+                                printf 'header = "Host: %s"\n' "$eff_host"
                                 printf 'header = "Cookie: ZM_AUTH_TOKEN=%s; ZM_ADMIN_AUTH_TOKEN=%s"\n' "$fresh_user_tok" "$fresh_tok"
                             } > "$priv_auth_cfg"
                         else
                             {
                                 printf 'insecure\n'
                                 printf 'silent\n'
-                                printf 'header = "Host: %s"\n' "$srv_host"
+                                printf 'header = "Host: %s"\n' "$eff_host"
                                 printf 'header = "Cookie: ZM_ADMIN_AUTH_TOKEN=%s; ZM_AUTH_TOKEN=%s"\n' "$fresh_tok" "$fresh_tok"
                             } > "$priv_auth_cfg"
                         fi
@@ -1131,6 +1354,14 @@ zb_export_mailbox_archive() {
             empty_delta=1
             ok=1
             break
+        elif [[ -f "$zmm_err_log" ]] && grep -qiE 'NO_SUCH_ACCOUNT|no such account' "$zmm_err_log"; then
+            if ! zmprov -l ga "$email" zimbraId </dev/null >/dev/null 2>&1; then
+                rm -f -- "$out_tgz" "$zmm_err_log"
+                [[ -n "$uauth_cfg" ]] && rm -f -- "$uauth_cfg"
+                [[ -n "$priv_auth_cfg" ]] && rm -f -- "$priv_auth_cfg"
+                ZB_LAST_EXPORT_ERR="NO_SUCH_ACCOUNT"
+                return 2
+            fi
         fi
         if [[ -s "$zmm_err_log" ]]; then
             last_zmm_err="$(head -n 2 "$zmm_err_log" | tr '\r\n' ' ')"
@@ -1211,12 +1442,15 @@ zb_import_mailbox_archive() {
                 zb_err "Invalid subfolder name '$subfolder_name' (allowed: letters, digits, '.', '_', '-', '/'; no '..' or query characters)."
                 return 1
             }
-            local cf_marker="$ZB_RUN_DIR/.cf_${dest_email//[^A-Za-z0-9]/_}_${subfolder_name//[^A-Za-z0-9]/_}"
+            local cf_marker="$ZB_RUN_DIR/.cf_${BASHPID:-$$}_${dest_email//[^A-Za-z0-9]/_}_${subfolder_name//[^A-Za-z0-9]/_}"
             if [[ ! -f "$cf_marker" ]]; then
-                if ! zb_run_zmmailbox_throttled -z -m "$dest_email" cf "/$subfolder_name" </dev/null >/dev/null 2>&1; then
-                    zb_create_mailbox_subfolder_soap "$user_tok" "$subfolder_name" "$rest_scheme" "$port" "$srv_host" || true
+                local cf_ok=0
+                if [[ -n "$user_tok" ]] && zb_create_mailbox_subfolder_soap "$user_tok" "$subfolder_name" "$rest_scheme" "$port" "$srv_host"; then
+                    cf_ok=1
+                elif zb_run_zmmailbox_throttled -z -m "$dest_email" cf "/$subfolder_name" </dev/null >/dev/null 2>&1; then
+                    cf_ok=1
                 fi
-                touch "$cf_marker" 2>/dev/null || true
+                (( cf_ok == 1 )) && touch "$cf_marker" 2>/dev/null || true
             fi
             rest_path="/${subfolder_name}?fmt=tgz&resolve=skip"
             ;;
@@ -1277,3 +1511,176 @@ zb_import_mailbox_archive() {
     }
     return 0
 }
+
+# Non-intrusive, 100% read-only diagnostic check of Zimbra connectivity, SSL/HTTP fallback,
+# storage safety, /opt/zimbra disk isolation, process scheduling tools, and crontab integrity.
+zb_run_doctor() (
+    zb_load_settings || true
+    zb_ensure_state_dirs || return 1
+
+    local pass_cnt=0 warn_cnt=0 fail_cnt=0
+    local cron_tmp=""
+    cleanup_doctor() {
+        local rc=$?
+        trap - EXIT INT TERM HUP
+        zb_cleanup_auth_token
+        [[ -n "$cron_tmp" && -f "$cron_tmp" ]] && rm -f -- "$cron_tmp" 2>/dev/null || true
+        return "$rc"
+    }
+    trap cleanup_doctor EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+
+    _doc_pass() { pass_cnt=$((pass_cnt + 1)); printf '  [PASS] %s\n' "$*"; }
+    _doc_warn() { warn_cnt=$((warn_cnt + 1)); printf '  [WARN] %s\n' "$*"; }
+    _doc_fail() { fail_cnt=$((fail_cnt + 1)); printf '  [FAIL] %s\n' "$*"; }
+
+    zb_msg "============================================================"
+    zb_msg "ZIMBRA-BACKUP SYSTEM & SAFETY HEALTH CHECK (v${ZB_VERSION})"
+    zb_msg "Mode: 100% Read-Only (zero writes to Zimbra or Crontab)"
+    zb_msg "============================================================"
+
+    zb_msg ""
+    zb_msg "1. Runtime & Process Priority Isolation:"
+    local cur_u
+    cur_u="$(id -un 2>/dev/null || printf 'unknown')"
+    if [[ "$cur_u" == "$ZB_ZIMBRA_USER" || "${ZB_SKIP_USER_CHECK:-0}" == "1" ]]; then
+        _doc_pass "Effective runtime user: ${cur_u}"
+    else
+        _doc_warn "Effective runtime user is '${cur_u}' (expected '${ZB_ZIMBRA_USER}')"
+    fi
+
+    local req_cmd missing_cmds=""
+    for req_cmd in zmprov zmmailbox curl tar gzip sha256sum flock awk; do
+        if ! command -v "$req_cmd" >/dev/null 2>&1; then
+            missing_cmds="${missing_cmds:+$missing_cmds, }${req_cmd}"
+        fi
+    done
+    if [[ -z "$missing_cmds" ]]; then
+        _doc_pass "Required CLI binaries present (zmprov, zmmailbox, curl, tar, gzip, sha256sum, flock, awk)"
+    else
+        _doc_fail "Missing required CLI binaries: ${missing_cmds}"
+    fi
+
+    if command -v renice >/dev/null 2>&1 && command -v ionice >/dev/null 2>&1; then
+        _doc_pass "CPU & Disk I/O priority throttling available (renice + ionice)"
+    else
+        _doc_warn "renice or ionice utility not found; process priority lowering may be partial"
+    fi
+
+    zb_msg ""
+    zb_msg "2. Zimbra SOAP Auth, SSL Certificate & REST Streaming:"
+    local srv_host admin_port
+    srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
+    export ZB_SERVER_HOST="$srv_host"
+    export ZB_SOAP_SSL_CACHE_ALLOW=1
+    admin_port="$(zb_detect_admin_port)"
+    zb_resolve_rest_endpoint
+
+    if zb_ensure_auth_cfg 1; then
+        if zb_is_soap_ssl_broken; then
+            _doc_warn "Local SSL certificate failed Java PKIX validation (expired/untrusted); renew with 'zmcertmgr viewdeployedcrt'"
+            _doc_pass "Zero-JVM curl -k SOAP fallback active on port ${admin_port} (backup & restore unaffected by SSL)"
+        else
+            _doc_pass "Admin SOAP Auth (${srv_host}:${admin_port}) healthy with valid SSL certificate"
+        fi
+    else
+        _doc_fail "Could not acquire ZM_ADMIN_AUTH_TOKEN on port ${admin_port} (check mailboxd/zmconfigd status)"
+    fi
+
+    local probe_code=""
+    if [[ "$ZB_REST_SCHEME" == "https" ]]; then
+        probe_code="$(curl -k -s --connect-timeout 3 --max-time 6 -H "Host: ${srv_host}" -o /dev/null -w '%{http_code}' \
+            "https://127.0.0.1:${ZB_REST_PORT}/service/home/" 2>/dev/null || printf '000')"
+    else
+        probe_code="$(curl -s --connect-timeout 3 --max-time 6 -H "Host: ${srv_host}" -o /dev/null -w '%{http_code}' \
+            "http://127.0.0.1:${ZB_REST_PORT}/service/home/" 2>/dev/null || printf '000')"
+    fi
+    if [[ "$probe_code" =~ ^(200|302|400|401|403)$ || -n "${ZB_FORCE_REST_PORT:-}" ]]; then
+        _doc_pass "Mailbox REST UserServlet reachable: ${ZB_REST_SCHEME}://127.0.0.1:${ZB_REST_PORT}/service/home/ (HTTP ${probe_code:-forced})"
+    else
+        _doc_warn "Mailbox REST probe on ${ZB_REST_SCHEME}://127.0.0.1:${ZB_REST_PORT} returned HTTP ${probe_code}"
+    fi
+
+    zb_msg ""
+    zb_msg "3. Backup Storage & /opt/zimbra Partition Safety:"
+    if [[ -L "$DEFAULT_BACKUP_DIR" ]]; then
+        _doc_fail "DEFAULT_BACKUP_DIR is a symlink (disallowed): $DEFAULT_BACKUP_DIR"
+    elif [[ -d "$DEFAULT_BACKUP_DIR" ]]; then
+        if [[ -w "$DEFAULT_BACKUP_DIR" ]]; then
+            _doc_pass "Default backup directory exists and is writable: $DEFAULT_BACKUP_DIR"
+        else
+            _doc_fail "Default backup directory is not writable by '${cur_u}': $DEFAULT_BACKUP_DIR"
+        fi
+        if [[ "$REQUIRE_MOUNTPOINT" == "yes" ]]; then
+            if zb_has_mounted_base "$DEFAULT_BACKUP_DIR"; then
+                _doc_pass "Dedicated mountpoint verified for $DEFAULT_BACKUP_DIR"
+            else
+                _doc_fail "REQUIRE_MOUNTPOINT=yes, but '$DEFAULT_BACKUP_DIR' is not on a dedicated mountpoint"
+            fi
+        fi
+        if zb_same_filesystem "$DEFAULT_BACKUP_DIR" "$ZB_ZIMBRA_HOME"; then
+            _doc_warn "Storage '$DEFAULT_BACKUP_DIR' shares the same filesystem as '$ZB_ZIMBRA_HOME' (dedicated disk/NFS recommended)"
+        else
+            _doc_pass "Storage '$DEFAULT_BACKUP_DIR' is isolated from '$ZB_ZIMBRA_HOME'"
+        fi
+        if zb_check_disk_space "$DEFAULT_BACKUP_DIR" "$DISK_WARN_PERCENT" "$DISK_MIN_FREE_MB" >/dev/null 2>&1; then
+            local df_info
+            df_info="$(df -Pm -- "$DEFAULT_BACKUP_DIR" 2>/dev/null | awk 'NR==2 {printf "%s MB free (%s used)", $4, $5}')" || df_info="checked"
+            _doc_pass "Free disk space check passed: ${df_info}"
+        else
+            _doc_fail "Free disk space on '$DEFAULT_BACKUP_DIR' is below minimum threshold (${DISK_MIN_FREE_MB} MB)"
+        fi
+    else
+        _doc_warn "Default backup directory does not exist yet: $DEFAULT_BACKUP_DIR"
+    fi
+
+    zb_msg ""
+    zb_msg "4. Zimbra Crontab Safety:"
+    if command -v crontab >/dev/null 2>&1; then
+        cron_tmp="$(mktemp "$ZB_RUN_DIR/.doc_cron.XXXXXX")"
+        crontab -l > "$cron_tmp" 2>/dev/null || : > "$cron_tmp"
+        if awk '
+            BEGIN { in_blk = 0; bad = 0 }
+            index($0, "# BEGIN zimbra-backup") == 1 { if (in_blk) bad = 1; in_blk = 1; next }
+            index($0, "# END zimbra-backup") == 1   { if (!in_blk) bad = 1; in_blk = 0; next }
+            in_blk && ($0 ~ /ZIMBRASTART|ZIMBRAEND|\/opt\/zimbra/) { bad = 1 }
+            END { exit (in_blk || bad) ? 1 : 0 }
+        ' "$cron_tmp"; then
+            _doc_pass "Crontab markers balanced and isolated from Zimbra system cron entries"
+        else
+            _doc_fail "Unbalanced zimbra-backup markers detected in crontab (run: zimbra-backup cron sync)"
+        fi
+        rm -f -- "$cron_tmp"
+        cron_tmp=""
+    else
+        _doc_warn "Command 'crontab' not installed"
+    fi
+
+    zb_msg ""
+    zb_msg "5. Lock Status & Staging Hygiene:"
+    if [[ -f "$ZB_LOCK_FILE" ]] && command -v flock >/dev/null 2>&1 && ! ( exec 9<"$ZB_LOCK_FILE" && flock -n 9 ) 2>/dev/null; then
+        _doc_warn "operation.lock is currently held (a backup or restore job is actively running)"
+    else
+        _doc_pass "operation.lock is idle (no conflicting process)"
+    fi
+
+    local pend_cnt=0 jroot
+    while IFS= read -r jroot; do
+        [[ -n "$jroot" && -d "$jroot" && ! -L "$jroot" ]] || continue
+        local c_p
+        c_p="$(find "$jroot" -maxdepth 3 -type d -name '.pending.*' 2>/dev/null | wc -l | awk '{print $1}')"
+        pend_cnt=$((pend_cnt + c_p))
+    done < <(zb_list_job_storage_roots "" 1 2>/dev/null || true)
+    if (( pend_cnt == 0 )); then
+        _doc_pass "No leftover '.pending.*' staging directories found"
+    else
+        _doc_warn "Found ${pend_cnt} leftover '.pending.*' staging director(ies) (run: zimbra-backup backup clean-pending)"
+    fi
+
+    zb_msg ""
+    zb_msg "============================================================"
+    zb_msg "HEALTH SUMMARY : PASS=${pass_cnt} | WARN=${warn_cnt} | FAIL=${fail_cnt}"
+    zb_msg "============================================================"
+    (( fail_cnt == 0 ))
+)

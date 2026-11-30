@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.21"
+    version = "0.3.22"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -89,17 +89,17 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
-- **Full Backup & Restore Without Valid SSL Certificates (Expired / Self-Signed / HTTP-Only)**:
-  - **Backup**: Automatically falls back to `curl -k` SOAP 1.1 `AuthRequest` (`zmlocalconfig`, `0600` temp file, zero secrets on argv) on Java PKIX errors AND automatically falls back to plain HTTP (`8080`/`80`) when HTTPS (`8443`/`443`) is disabled (`zimbraMailMode=http`).
-  - **Restore**: Automatically switches LDAP writes (`cd`, `ca`, `ma`, `aaa`, `cdl`, `mdl`, `adla`, `adlm`, `csig`, `msig`) to direct LDAP (`zmprov -l`) on Java PKIX errors, flushes `mailboxd` cache via `curl -k` SOAP `FlushCacheRequest`, creates `--mode subfolder` targets via `curl -k` SOAP `CreateFolderRequest`, and imports `.tgz` archives over `curl -k` (HTTPS or HTTP).
-- **~500x Faster Real-Server LDAP & Signature Batch Export**:
-  - Fixes a 35-minute hang during LDAP metadata export caused by unanchored `zimbraPrefMailSignature` falsely matching COS default `zimbraPrefMailSignatureStyle` on every account.
-  - Batches multi-account signature exports (`gsig`) and account exports (`ga`) into 1 single `zmprov -l -f` JVM invocation (stripping real Zimbra `prov> ` prompt prefixes and redirecting `</dev/null`), reducing 351-account LDAP + signature export from ~36 minutes down to ~15 seconds.
-- **Hardened Synthetic Full (SFB), Forever Forward Incremental (FFI), & Remote FTP/SFTP**:
-  - Extracts/merges `.tgz` archives directly on the backup storage filesystem instead of `/var` (`$ZB_RUN_DIR`) to protect OS root disk space.
-  - Fixes FFI `PRUNE_TIMING=before` step sequencing, chain-safe remote FTP/SFTP pruning (never orphaning incrementals), worker stderr race conditions, `-t 0` timeout on `zmmailbox`, fail-fast circuit breaker with detailed error diagnostics, and `--force-full` vs `--synthetic-full` separation.
-- **Built-in Self-Update (`TUI 8` & `zimbra-backup update`) & Zero-APT Ubuntu DEB**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes 320/320 automated end-to-end tests.
+- **Zero-Impact Live Mail Server Protection & Full LDAP Batching**:
+  - Consolidates port configuration lookups (`gs`/`gcf`), Domain (`gd`), Distribution List (`gdl`), Account (`ga`), and Signature (`gsig`) exports into single `zmprov -l -f` batch calls (eliminating dozens to hundreds of JVM startups).
+  - Batches multi-account and multi-DL LDAP restore writes via `zb_zmprov_batch`, uses zero-JVM `curl` SOAP `CreateFolderRequest` first for `--mode subfolder`, and caches Java PKIX SSL broken state (`ZB_SOAP_SSL_BROKEN`) so failing `zmsoap` JVMs are never respawned on token refreshes or SOAP faults.
+  - Protects `/opt/zimbra` when backup storage shares the same filesystem (enforces a 2 GB free-space safety floor on real server disks and checks free space before every account & merge step), uses NAS/ACL-safe `zb_mkdir_secure`, and guarantees clean `$ZB_RUN_DIR` temp cleanup + deterministic `tee` log flushing.
+- **Partial-Failure Tolerance & Self-Healing Chains**:
+  - Gracefully skips accounts deleted mid-backup (`NO_SUCH_ACCOUNT`), preserves all healthy account backups if 1-2 individual mailboxes fail locally (e.g. `maintenance`), records failed accounts in `manifest` + sends `[WARN]` alerts, and automatically exports `Full` for failed or newly created accounts on the next Incremental / FFI / SFB run.
+  - Fixes exact SHA-256 filename filtering in `zb_verify_snapshot_dir` (preventing substring collisions during selective user restore) and adds multi-mailstore `zimbraMailHost` routing support.
+- **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 9)**:
+  - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
+- **Full Compatibility & Verification**:
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **356/356** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`

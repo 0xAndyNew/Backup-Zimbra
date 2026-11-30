@@ -15,7 +15,7 @@ import struct
 import tarfile
 import time
 
-VERSION = "0.3.21"
+VERSION = "0.3.22"
 RELEASE = "1"
 DEB_VERSION = f"{VERSION}-{RELEASE}"
 PKG_NAME = "zimbra-backup"

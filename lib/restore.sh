@@ -612,21 +612,47 @@ zb_restore_ldap_metadata() {
     fi
 
     zb_log "[LDAP 1/7] Checking / creating domains..."
-    local dom
+    local dom b_doms=""
+    b_doms="$(mktemp "$ZB_RUN_DIR/.b_doms.XXXXXX")" || { rm -f -- "$req_doms"; rm -rf -- "$legacy_ext_dir"; ZB_RESTORE_LEGACY_TMP=""; return 1; }
     while IFS= read -r dom <&3; do
         [[ -n "$dom" ]] || continue
         if ! zb_domain_exists "$dom"; then
             zb_log "  + Creating domain: $dom"
-            if zb_zmprov_write cd "$dom"; then
-                [[ -n "${ZB_EXIST_DOMS_FILE:-}" && -f "$ZB_EXIST_DOMS_FILE" ]] && printf '%s\n' "${dom,,}" >> "$ZB_EXIST_DOMS_FILE"
-            else
-                zb_warn "Could not create domain: $dom"
-            fi
+            printf 'cd %s\n' "$dom" >> "$b_doms"
+            [[ -n "${ZB_EXIST_DOMS_FILE:-}" && -f "$ZB_EXIST_DOMS_FILE" ]] && printf '%s\n' "${dom,,}" >> "$ZB_EXIST_DOMS_FILE"
         fi
     done 3< "$req_doms"
+    zb_zmprov_batch "$b_doms" || zb_warn "Warning while creating one or more domains"
+    rm -f -- "$b_doms"
 
     zb_log "[LDAP 2/7] Restoring accounts, UTF-8 attributes, quotas, and password hashes..."
-    local src_email dest_email
+    local src_email dest_email b_ca="" b_act="" b_pw=""
+    b_ca="$(mktemp "$ZB_RUN_DIR/.b_ca.XXXXXX")" || { rm -f -- "$req_doms"; rm -rf -- "$legacy_ext_dir"; ZB_RESTORE_LEGACY_TMP=""; return 1; }
+    b_act="$(mktemp "$ZB_RUN_DIR/.b_act.XXXXXX")" || { rm -f -- "$req_doms" "$b_ca"; rm -rf -- "$legacy_ext_dir"; ZB_RESTORE_LEGACY_TMP=""; return 1; }
+    b_pw="$(mktemp "$ZB_RUN_DIR/.b_pw.XXXXXX")" || { rm -f -- "$req_doms" "$b_ca" "$b_act"; rm -rf -- "$legacy_ext_dir"; ZB_RESTORE_LEGACY_TMP=""; return 1; }
+
+    # Pass 2a: Batch-create all missing accounts in 1 JVM
+    local ca_seq=0
+    while IFS= read -r src_email <&3; do
+        [[ -n "$src_email" ]] || continue
+        if [[ -s "$snap_dir/dl/distribution_lists.txt" ]]; then
+            if grep -Fxq -- "$src_email" "$snap_dir/dl/distribution_lists.txt"; then
+                continue
+            fi
+        fi
+        dest_email="${target_user_override:-$src_email}"
+        if ! zb_account_exists "$dest_email"; then
+            ca_seq=$((ca_seq + 1))
+            local tmp_pass="Tmp$(date +%s)${ca_seq}$$Aa1!"
+            zb_log "  + Creating account: $dest_email"
+            printf 'ca %s %s\n' "$dest_email" "$tmp_pass" >> "$b_ca"
+            [[ -n "${ZB_EXIST_ACCS_FILE:-}" && -f "$ZB_EXIST_ACCS_FILE" ]] && printf '%s\n' "${dest_email,,}" >> "$ZB_EXIST_ACCS_FILE"
+        fi
+    done 3< "$acc_list_file"
+    zb_zmprov_batch "$b_ca" || zb_warn "Warning while creating one or more accounts"
+    rm -f -- "$b_ca"
+
+    # Pass 2b: Restore UTF-8 attributes & queue batch password hashes
     while IFS= read -r src_email <&3; do
         [[ -n "$src_email" ]] || continue
         # Skip distribution lists / groups so they are never created as mailboxes
@@ -636,18 +662,6 @@ zb_restore_ldap_metadata() {
             fi
         fi
         dest_email="${target_user_override:-$src_email}"
-
-        if ! zb_account_exists "$dest_email"; then
-            local tmp_pass
-            tmp_pass="Tmp$(date +%s)$$Aa1!"
-            zb_log "  + Creating account: $dest_email"
-            if zb_zmprov_write ca "$dest_email" "$tmp_pass"; then
-                [[ -n "${ZB_EXIST_ACCS_FILE:-}" && -f "$ZB_EXIST_ACCS_FILE" ]] && printf '%s\n' "${dest_email,,}" >> "$ZB_EXIST_ACCS_FILE"
-            else
-                zb_warn "Failed to create account: $dest_email"
-                continue
-            fi
-        fi
 
         # When redirecting restore to a different existing target user, do not overwrite their password/aliases!
         if [[ -n "$target_user_override" && "$target_user_override" != "$src_email" ]]; then
@@ -677,7 +691,7 @@ zb_restore_ldap_metadata() {
                         printf '%s\t%s\n' "$dest_email" "$val_decoded" >> "$deferred_status_file"
                     fi
                     # If account already existed on server in non-active status, temporarily ensure active for import
-                    zb_zmprov_write ma "$dest_email" zimbraAccountStatus active || true
+                    printf 'ma %s zimbraAccountStatus active\n' "$dest_email" >> "$b_act"
                 else
                     if [[ -n "${seen_ma_attrs[$attr]:-}" ]]; then
                         ma_args+=("+$attr" "$val_decoded")
@@ -708,10 +722,17 @@ zb_restore_ldap_metadata() {
             shadow_hash="${shadow_hash#userPassword:}"
             shadow_hash="$(zb_trim "$shadow_hash")"
             if [[ -n "$shadow_hash" ]]; then
-                zb_zmprov_write ma "$dest_email" userPassword "$shadow_hash" || zb_warn "Failed to restore password hash for $dest_email"
+                if [[ "$shadow_hash" != *[[:space:]]* ]]; then
+                    printf 'ma %s userPassword %s\n' "$dest_email" "$shadow_hash" >> "$b_pw"
+                else
+                    zb_zmprov_write ma "$dest_email" userPassword "$shadow_hash" || zb_warn "Failed to restore password hash for $dest_email"
+                fi
             fi
         fi
     done 3< "$acc_list_file"
+    zb_zmprov_batch "$b_act" || true
+    zb_zmprov_batch "$b_pw" || zb_warn "Warning while restoring one or more password hashes"
+    rm -f -- "$b_act" "$b_pw"
 
     # Skip aliases, DLs, signatures, filters, admin grants when redirecting to a different target account
     if [[ -n "$target_user_override" ]]; then
@@ -723,6 +744,8 @@ zb_restore_ldap_metadata() {
     fi
 
     zb_log "[LDAP 3/7] Restoring account aliases..."
+    local b_aaa=""
+    b_aaa="$(mktemp "$ZB_RUN_DIR/.b_aaa.XXXXXX")" || { rm -f -- "$req_doms"; rm -rf -- "$legacy_ext_dir"; ZB_RESTORE_LEGACY_TMP=""; return 1; }
     while IFS= read -r src_email <&3; do
         [[ -n "$src_email" ]] || continue
         if [[ -s "$snap_dir/dl/distribution_lists.txt" ]]; then
@@ -736,9 +759,15 @@ zb_restore_ldap_metadata() {
         while IFS= read -r alias_addr <&4; do
             alias_addr="$(zb_trim "$alias_addr")"
             [[ -n "$alias_addr" && "$alias_addr" != "$src_email" ]] || continue
-            zb_zmprov_write aaa "$src_email" "$alias_addr" || true
+            if [[ "$alias_addr" != *[[:space:]]* ]]; then
+                printf 'aaa %s %s\n' "$src_email" "$alias_addr" >> "$b_aaa"
+            else
+                zb_zmprov_write aaa "$src_email" "$alias_addr" || true
+            fi
         done 4< "$alias_file"
     done 3< "$acc_list_file"
+    zb_zmprov_batch "$b_aaa" || true
+    rm -f -- "$b_aaa"
 
     local restore_dls=0
     if [[ "$scope_kind" == "all" || "$scope_kind" == "domain" ]]; then
@@ -757,10 +786,11 @@ zb_restore_ldap_metadata() {
     if (( restore_dls == 1 )); then
         zb_log "[LDAP 4/7] Restoring Distribution Lists, attributes, aliases, and members..."
         if [[ -s "$snap_dir/dl/distribution_lists.txt" ]]; then
-            local dl dl_dom member
+            local dl dl_dom member b_cdl="" b_adla="" b_adlm=""
             local -a dls_to_restore=()
+            b_cdl="$(mktemp "$ZB_RUN_DIR/.b_cdl.XXXXXX")" || { rm -f -- "$req_doms"; rm -rf -- "$legacy_ext_dir"; ZB_RESTORE_LEGACY_TMP=""; return 1; }
 
-            # Pass 1: Filter DLs in scope and ensure all DLs exist
+            # Pass 1: Filter DLs in scope and batch-create missing DLs
             while IFS= read -r dl <&3; do
                 dl="$(zb_trim "$dl")"
                 [[ -n "$dl" ]] || continue
@@ -776,16 +806,17 @@ zb_restore_ldap_metadata() {
 
                 if ! zb_dl_exists "$dl"; then
                     zb_log "  + Creating distribution list: $dl"
-                    if zb_zmprov_write cdl "$dl"; then
-                        [[ -n "${ZB_EXIST_DLS_FILE:-}" && -f "$ZB_EXIST_DLS_FILE" ]] && printf '%s\n' "${dl,,}" >> "$ZB_EXIST_DLS_FILE"
-                    else
-                        zb_warn "Could not create distribution list: $dl"
-                    fi
+                    printf 'cdl %s\n' "$dl" >> "$b_cdl"
+                    [[ -n "${ZB_EXIST_DLS_FILE:-}" && -f "$ZB_EXIST_DLS_FILE" ]] && printf '%s\n' "${dl,,}" >> "$ZB_EXIST_DLS_FILE"
                 fi
             done 3< "$snap_dir/dl/distribution_lists.txt"
+            zb_zmprov_batch "$b_cdl" || zb_warn "Warning creating one or more distribution lists"
+            rm -f -- "$b_cdl"
 
             # Pass 2: Restore attributes, aliases, and members for all created DLs
             if (( ${#dls_to_restore[@]} > 0 )); then
+                b_adla="$(mktemp "$ZB_RUN_DIR/.b_adla.XXXXXX")" || { rm -f -- "$req_doms"; rm -rf -- "$legacy_ext_dir"; ZB_RESTORE_LEGACY_TMP=""; return 1; }
+                b_adlm="$(mktemp "$ZB_RUN_DIR/.b_adlm.XXXXXX")" || { rm -f -- "$req_doms" "$b_adla"; rm -rf -- "$legacy_ext_dir"; ZB_RESTORE_LEGACY_TMP=""; return 1; }
                 for dl in "${dls_to_restore[@]}"; do
                     [[ -n "$dl" ]] || continue
 
@@ -815,7 +846,7 @@ zb_restore_ldap_metadata() {
                         fi
                     fi
 
-                    # Restore DL aliases
+                    # Queue DL aliases
                     local dl_alias_file="$snap_dir/dl/${dl}.aliases"
                     if [[ ! -f "$dl_alias_file" && -f "$snap_dir/dl/${dl}.ldif" ]]; then
                         dl_alias_file="$legacy_ext_dir/dl/${dl}.aliases"
@@ -824,12 +855,12 @@ zb_restore_ldap_metadata() {
                         local dl_alias
                         while IFS= read -r dl_alias <&4; do
                             dl_alias="$(zb_trim "$dl_alias")"
-                            [[ -n "$dl_alias" && "$dl_alias" != "$dl" ]] || continue
-                            zb_zmprov_write adla "$dl" "$dl_alias" || true
+                            [[ -n "$dl_alias" && "$dl_alias" != "$dl" && "$dl_alias" != *[[:space:]]* ]] || continue
+                            printf 'adla %s %s\n' "$dl" "$dl_alias" >> "$b_adla"
                         done 4< "$dl_alias_file"
                     fi
 
-                    # Restore DL members
+                    # Queue DL members
                     local dl_members_file="$snap_dir/dl/${dl}.members"
                     if [[ ! -f "$dl_members_file" && -f "$snap_dir/dl/${dl}.ldif" ]]; then
                         dl_members_file="$legacy_ext_dir/dl/${dl}.members"
@@ -837,10 +868,15 @@ zb_restore_ldap_metadata() {
                     if [[ -s "$dl_members_file" ]]; then
                         while IFS= read -r member <&4; do
                             member="$(zb_trim "$member")"
-                            [[ -n "$member" && "$member" != \#* && "$member" == *@* ]] && zb_zmprov_write adlm "$dl" "$member" || true
+                            if [[ -n "$member" && "$member" != \#* && "$member" == *@* && "$member" != *[[:space:]]* ]]; then
+                                printf 'adlm %s %s\n' "$dl" "$member" >> "$b_adlm"
+                            fi
                         done 4< "$dl_members_file"
                     fi
                 done
+                zb_zmprov_batch "$b_adla" || true
+                zb_zmprov_batch "$b_adlm" || true
+                rm -f -- "$b_adla" "$b_adlm"
             fi
         fi
     else
@@ -908,16 +944,19 @@ zb_restore_ldap_metadata() {
 
     if [[ -s "$snap_dir/admins/admins.txt" ]]; then
         zb_log "[LDAP 7/7] Restoring global administrator privileges..."
-        local adm restored_any_adm=0
+        local adm restored_any_adm=0 b_adm=""
+        b_adm="$(mktemp "$ZB_RUN_DIR/.b_adm.XXXXXX")" || { rm -f -- "$req_doms"; rm -rf -- "$legacy_ext_dir"; ZB_RESTORE_LEGACY_TMP=""; return 1; }
         while IFS= read -r adm <&3; do
             adm="$(zb_trim "$adm")"
             [[ -n "$adm" ]] || continue
             if [[ "$scope_kind" == "all" ]] || grep -Fxq -- "$adm" "$acc_list_file" 2>/dev/null; then
                 zb_log "  + Restoring admin rights: $adm"
-                zb_zmprov_write ma "$adm" zimbraIsAdminAccount TRUE || true
+                printf 'ma %s zimbraIsAdminAccount TRUE\n' "$adm" >> "$b_adm"
                 restored_any_adm=1
             fi
         done 3< "$snap_dir/admins/admins.txt"
+        zb_zmprov_batch "$b_adm" || true
+        rm -f -- "$b_adm"
         if (( restored_any_adm == 0 )) && [[ "$scope_kind" != "all" ]]; then
             zb_log "[LDAP 7/7] No admin accounts in selected restore scope."
         fi
@@ -998,17 +1037,27 @@ zb_run_restore() (
         zb_cleanup_auth_token
         zb_cleanup_restore_ldap_cache
         if [[ -n "${ZB_RESTORE_DEFERRED_STATUS_FILE:-}" && -s "$ZB_RESTORE_DEFERRED_STATUS_FILE" ]]; then
-            local def_acc def_st
+            local def_acc def_st b_def_clean=""
+            b_def_clean="$(mktemp "$ZB_RUN_DIR/.b_defc.XXXXXX" 2>/dev/null || printf '')"
             while IFS=$'\t' read -r def_acc def_st; do
                 [[ -n "$def_acc" && -n "$def_st" ]] || continue
-                zb_zmprov_write ma "$def_acc" zimbraAccountStatus "$def_st" || true
+                if [[ -n "$b_def_clean" && "$def_st" != *[[:space:]]* ]]; then
+                    printf 'ma %s zimbraAccountStatus %s\n' "$def_acc" "$def_st" >> "$b_def_clean"
+                else
+                    zb_zmprov_write ma "$def_acc" zimbraAccountStatus "$def_st" || true
+                fi
             done < "$ZB_RESTORE_DEFERRED_STATUS_FILE"
+            if [[ -n "$b_def_clean" ]]; then
+                zb_zmprov_batch "$b_def_clean" || true
+                rm -f -- "$b_def_clean"
+            fi
             (( ZB_ZMPROV_USE_LDAP == 1 )) && zb_flush_zimbra_cache_soap || true
             rm -f -- "$ZB_RESTORE_DEFERRED_STATUS_FILE"
             ZB_RESTORE_DEFERRED_STATUS_FILE=""
         fi
         [[ -n "${ZB_RESTORE_LEGACY_TMP:-}" && -d "$ZB_RESTORE_LEGACY_TMP" ]] && rm -rf -- "$ZB_RESTORE_LEGACY_TMP"
-        rm -f -- "$acc_list" "${failed_accs_file:-}"
+        rm -f -- "$acc_list" "${failed_accs_file:-}" "$ZB_RUN_DIR"/.cf_${BASHPID:-$$}_* 2>/dev/null || true
+        zb_cleanup_run_dir_temps
         zb_close_run_log
         return "$rc"
     }
@@ -1139,19 +1188,56 @@ Log        : ${ZB_CURRENT_LOG}"
     local total_restored_bytes=0
     if [[ "$only_part" == "all" || "$only_part" == "mailbox" ]]; then
         # If only restoring mailbox (skipping LDAP), check destination account status once upfront.
-        # If 'closed', temporarily switch to 'maintenance' and record in deferred_status_file to re-close at the end.
+        # Uses 1 batch `zmprov -l -f` JVM when restoring multiple accounts instead of N JVMs.
         if [[ "$only_part" == "mailbox" ]]; then
             local chk_u cur_st d_acc activated_any=0
-            while IFS= read -r chk_u <&3; do
-                [[ -n "$chk_u" ]] || continue
-                d_acc="${target_user:-$chk_u}"
-                cur_st="$(zmprov -l ga "$d_acc" zimbraAccountStatus 2>/dev/null | awk '/^zimbraAccountStatus:/{print $2}' || true)"
-                if [[ "$cur_st" != "active" && -n "$cur_st" ]]; then
-                    zb_zmprov_write ma "$d_acc" zimbraAccountStatus active || true
-                    printf '%s\t%s\n' "$d_acc" "$cur_st" >> "$deferred_status_file"
-                    activated_any=1
+            if (( acc_count <= 1 )); then
+                while IFS= read -r chk_u <&3; do
+                    [[ -n "$chk_u" ]] || continue
+                    d_acc="${target_user:-$chk_u}"
+                    cur_st="$(zmprov -l ga "$d_acc" zimbraAccountStatus </dev/null 2>/dev/null | awk '/^zimbraAccountStatus:/{print $2}' || true)"
+                    if [[ "$cur_st" != "active" && -n "$cur_st" ]]; then
+                        zb_zmprov_write ma "$d_acc" zimbraAccountStatus active || true
+                        printf '%s\t%s\n' "$d_acc" "$cur_st" >> "$deferred_status_file"
+                        activated_any=1
+                    fi
+                done 3< "$acc_list"
+            else
+                local st_bin st_bout st_act_batch
+                st_bin="$(mktemp "$ZB_RUN_DIR/.st_bin.XXXXXX")"
+                st_bout="$(mktemp "$ZB_RUN_DIR/.st_bout.XXXXXX")"
+                st_act_batch="$(mktemp "$ZB_RUN_DIR/.st_act.XXXXXX")"
+                awk 'NF { print "ga " $1 " zimbraAccountStatus" }' "$acc_list" > "$st_bin"
+                zmprov -l -f "$st_bin" </dev/null > "$st_bout" 2>/dev/null || true
+                if [[ -s "$st_bout" ]]; then
+                    awk -v def_out="$deferred_status_file" -v act_out="$st_act_batch" '
+                        {
+                            line = $0
+                            sub(/\r$/, "", line)
+                            sub(/^(prov>[[:space:]]*)+/, "", line)
+                            if (line ~ /^# name /) {
+                                split(line, p, /[[:space:]]+/)
+                                cur = p[3]
+                                next
+                            }
+                            if (cur != "" && line ~ /^zimbraAccountStatus:/) {
+                                split(line, p, /[[:space:]]+/)
+                                st = p[2]
+                                if (st != "" && st != "active") {
+                                    print cur "\t" st >> def_out
+                                    print "ma " cur " zimbraAccountStatus active" >> act_out
+                                }
+                                cur = ""
+                            }
+                        }
+                    ' "$st_bout"
+                    if [[ -s "$st_act_batch" ]]; then
+                        zb_zmprov_batch "$st_act_batch" || true
+                        activated_any=1
+                    fi
                 fi
-            done 3< "$acc_list"
+                rm -f -- "$st_bin" "$st_bout" "$st_act_batch"
+            fi
             (( activated_any == 1 && ZB_ZMPROV_USE_LDAP == 1 )) && zb_flush_zimbra_cache_soap || true
         fi
 
@@ -1218,12 +1304,19 @@ Log        : ${ZB_CURRENT_LOG}"
     # Apply final deferred account statuses (e.g. accounts backed up as closed/locked/maintenance)
     if [[ -s "$deferred_status_file" ]]; then
         zb_log "Restoring final deferred account statuses..."
-        local fs_email fs_val
+        local fs_email fs_val b_def=""
+        b_def="$(mktemp "$ZB_RUN_DIR/.b_def.XXXXXX")"
         while IFS=$'\t' read -r fs_email fs_val <&3; do
             [[ -n "$fs_email" && -n "$fs_val" ]] || continue
             zb_log "  + Setting account status: $fs_email -> $fs_val"
-            zb_zmprov_write ma "$fs_email" zimbraAccountStatus "$fs_val" || true
+            if [[ "$fs_val" != *[[:space:]]* ]]; then
+                printf 'ma %s zimbraAccountStatus %s\n' "$fs_email" "$fs_val" >> "$b_def"
+            else
+                zb_zmprov_write ma "$fs_email" zimbraAccountStatus "$fs_val" || true
+            fi
         done 3< "$deferred_status_file"
+        zb_zmprov_batch "$b_def" || true
+        rm -f -- "$b_def"
         (( ZB_ZMPROV_USE_LDAP == 1 )) && zb_flush_zimbra_cache_soap || true
     fi
     rm -f -- "$deferred_status_file"

@@ -1529,10 +1529,11 @@ zb_tui_main() {
         zb_msg "  6) Global Settings & Alerts  (Storage Paths, Disk Limits, Telegram)"
         zb_msg "  7) View Logs"
         zb_msg "  8) Check for Updates         (Compare with latest GitHub release)"
+        zb_msg "  9) System Health Check       (Read-only safety & SSL/disk doctor)"
         zb_msg "  0) Exit"
         zb_msg "============================================================"
         local ch=""
-        read -r -p "Select [0-8]: " ch || return 0
+        read -r -p "Select [0-9]: " ch || return 0
         case "$(zb_trim "$ch")" in
             1) zb_tui_jobs_menu ;;
             2) zb_tui_run_backup_menu ;;
@@ -1542,6 +1543,11 @@ zb_tui_main() {
             6) zb_tui_settings_menu ;;
             7) zb_tui_logs_menu ;;
             8) zb_tui_update_menu ;;
+            9)
+                zb_tui_header "SYSTEM & SAFETY HEALTH CHECK (DOCTOR)"
+                zb_run_doctor || true
+                zb_pause
+                ;;
             0|q|exit) return 0 ;;
         esac
     done

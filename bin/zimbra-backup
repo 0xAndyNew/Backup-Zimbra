@@ -96,8 +96,9 @@ USAGE:
          [--mode skip|subfolder|modify|reset] [--subfolder-name Restore_2026]
          [--dry-run] [--yes]
 
-  5. Status & Logs:
+  5. Status, Health Check & Logs:
      zimbra-backup status
+     zimbra-backup doctor
      zimbra-backup logs [list | latest [lines]]
 
   6. Notifications & Tests:
@@ -223,6 +224,9 @@ main() {
             ;;
         status)
             zb_print_status
+            ;;
+        doctor|health|check)
+            zb_run_doctor
             ;;
         logs|log)
             zb_cli_logs "$@"

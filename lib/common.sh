@@ -2,7 +2,7 @@
 # Core utilities, configuration parser, privilege switching, locking, and storage guards.
 # Compatible with Bash 4.2+ (CentOS/RHEL 7, 8, 9).
 
-ZB_VERSION="0.3.21"
+ZB_VERSION="0.3.22"
 ZB_PKG_RELEASE="1"
 ZB_STATE_DIR="${ZB_STATE_DIR:-/var/lib/zimbra-backup}"
 ZB_SETTINGS_FILE="$ZB_STATE_DIR/settings.conf"
@@ -45,6 +45,7 @@ FTP_SSL="no"
 ZB_CURRENT_LOG=""
 ZB_LOCK_ACQUIRED=0
 ZB_LOG_ACTIVE=0
+ZB_LOG_TEE_PID=""
 
 zb_msg() { printf '%s\n' "$*"; }
 zb_info() { printf '[INFO] %s\n' "$*"; }
@@ -148,7 +149,12 @@ zb_ensure_utf8_ctype() {
 
 zb_load_zimbra_env() {
     zb_ensure_utf8_ctype
-    PATH="$ZB_ZIMBRA_BIN:$ZB_ZIMBRA_HOME/common/bin:$ZB_ZIMBRA_HOME/common/sbin:$ZB_ZIMBRA_HOME/libexec:$PATH"
+    local zb_p
+    for zb_p in "$ZB_ZIMBRA_HOME/libexec" "$ZB_ZIMBRA_HOME/common/sbin" "$ZB_ZIMBRA_HOME/common/bin" "$ZB_ZIMBRA_BIN"; do
+        if [[ ":$PATH:" != *":$zb_p:"* ]]; then
+            PATH="${zb_p}:${PATH}"
+        fi
+    done
     export PATH
     if [[ "$ZB_SKIP_ZMSHUTIL" != "1" && -f "$ZB_ZIMBRA_BIN/zmshutil" ]]; then
         # zmshutil references positional args without default; guard against set -u.
@@ -188,9 +194,15 @@ zb_require_zimbra() {
     zb_err "Please run this command as root or user '$ZB_ZIMBRA_USER'."
 }
 
+zb_mkdir_secure() {
+    ( umask 077 && mkdir -p -- "$@" ) || return 1
+    chmod 700 -- "$@" 2>/dev/null || true
+    return 0
+}
+
 zb_ensure_state_dirs() {
     umask 077
-    mkdir -p -m 700 -- "$ZB_STATE_DIR" "$ZB_JOBS_DIR" "$ZB_LOG_DIR" "$ZB_RUN_DIR" || {
+    zb_mkdir_secure "$ZB_STATE_DIR" "$ZB_JOBS_DIR" "$ZB_LOG_DIR" "$ZB_RUN_DIR" || {
         zb_err "Failed to initialize state directory: $ZB_STATE_DIR"
         return 1
     }
@@ -508,7 +520,7 @@ zb_check_backup_dir() {
 
     if [[ ! -d "$dir" ]]; then
         if [[ "$create_if_missing" == "yes" ]]; then
-            mkdir -p -m 700 -- "$dir" || { zb_err "Failed to create backup directory: $dir"; return 1; }
+            zb_mkdir_secure "$dir" || { zb_err "Failed to create backup directory: $dir"; return 1; }
         else
             zb_err "Backup directory does not exist: $dir"
             return 1
@@ -525,10 +537,22 @@ zb_check_disk_space() {
     local warn_pct="${2:-$DISK_WARN_PERCENT}"
     local min_mb="${3:-$DISK_MIN_FREE_MB}"
 
-    local df_line avail_mb used_pct
+    local df_line total_mb avail_mb used_pct
     df_line="$(df -Pm -- "$dir" 2>/dev/null | tail -n 1)" || return 0
+    total_mb="$(printf '%s\n' "$df_line" | awk '{print $2}')"
     avail_mb="$(printf '%s\n' "$df_line" | awk '{print $4}')"
     used_pct="$(printf '%s\n' "$df_line" | awk '{gsub("%","",$5); print $5}')"
+
+    # Extra safety guard when backup storage shares the live /opt/zimbra partition on a real server:
+    # reserve at least 2048 MB (2 GB) so Postfix, MariaDB, and OpenLDAP never stall due to 0 free space.
+    if [[ -d "$ZB_ZIMBRA_HOME/store" ]] && zb_same_filesystem "$dir" "$ZB_ZIMBRA_HOME"; then
+        local safe_floor="${ZB_ZIMBRA_MIN_FREE_MB:-2048}"
+        if [[ "$total_mb" =~ ^[0-9]+$ && "$min_mb" =~ ^[0-9]+$ && "$safe_floor" =~ ^[0-9]+$ ]]; then
+            if (( total_mb >= 20480 && min_mb < safe_floor )); then
+                min_mb="$safe_floor"
+            fi
+        fi
+    fi
 
     if [[ "$used_pct" =~ ^[0-9]+$ ]] && (( used_pct >= warn_pct )); then
         zb_log "WARNING: Filesystem for '$dir' is ${used_pct}% full (warning threshold: ${warn_pct}%)."
@@ -536,6 +560,28 @@ zb_check_disk_space() {
     if [[ "$avail_mb" =~ ^[0-9]+$ && "$min_mb" =~ ^[0-9]+$ ]] && (( avail_mb < min_mb )); then
         zb_err "Insufficient free disk space on '$dir': ${avail_mb} MB available (minimum required: ${min_mb} MB)."
         return 1
+    fi
+    return 0
+}
+
+# Remove transient helper/marker files in $ZB_RUN_DIR when the exclusive operation.lock holder exits.
+zb_cleanup_run_dir_temps() {
+    [[ -d "$ZB_RUN_DIR" && ! -L "$ZB_RUN_DIR" ]] || return 0
+    if (( ZB_LOCK_ACQUIRED == 1 )); then
+        rm -f -- \
+            "$ZB_RUN_DIR"/.cf_* \
+            "$ZB_RUN_DIR"/.jvm_worker.lock \
+            "$ZB_RUN_DIR"/.soap_* \
+            "$ZB_RUN_DIR"/.uauth.* \
+            "$ZB_RUN_DIR"/.uimport.* \
+            "$ZB_RUN_DIR"/.zm_auth* \
+            "$ZB_RUN_DIR"/.zmm_err* \
+            "$ZB_RUN_DIR"/.zmp_* \
+            "$ZB_RUN_DIR"/.fc_* \
+            "$ZB_RUN_DIR"/.ftp_* \
+            "$ZB_RUN_DIR"/.tg_curl.* \
+            "$ZB_RUN_DIR"/.verify_sha* \
+            "$ZB_RUN_DIR"/.cat_sort.* 2>/dev/null || true
     fi
     return 0
 }
@@ -563,13 +609,23 @@ zb_start_run_log() {
     chmod 600 "$ZB_CURRENT_LOG"
     exec 7>&1 8>&2
     ZB_LOG_ACTIVE=1
-    exec > >(tee -a "$ZB_CURRENT_LOG") 2>&1
+    exec > >(tee -a "$ZB_CURRENT_LOG")
+    ZB_LOG_TEE_PID="${!:-}"
+    exec 2>&1
 }
 
 zb_close_run_log() {
     if [[ "${ZB_LOG_ACTIVE:-0}" == "1" ]]; then
         ZB_LOG_ACTIVE=0
         exec 1>&7 2>&8 7>&- 8>&- 2>/dev/null || true
+        if [[ -n "${ZB_LOG_TEE_PID:-}" ]]; then
+            local w_try=0
+            while (( w_try < 5 )) && kill -0 "$ZB_LOG_TEE_PID" 2>/dev/null; do
+                sleep 0.02 2>/dev/null || break
+                w_try=$((w_try + 1))
+            done
+            ZB_LOG_TEE_PID=""
+        fi
     fi
 }
 

@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.21
+Version:        0.3.22
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -125,6 +125,15 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.22-1
+- Batch Domain (gd) and Distribution List (gdl) LDAP exports and port configuration lookup into single zmprov -l -f calls
+- Cache Java PKIX SSL broken state across token refreshes and skip redundant zmsoap JVMs on SOAP faults
+- Add partial-failure tolerance with [WARN] notifications and automatic Full self-healing on subsequent incremental runs
+- Auto-promote newly created or unarchived accounts in Incremental, FFI, and SFB chains to Full export
+- Batch multi-account and multi-DL LDAP restore writes via zb_zmprov_batch and prioritize zero-JVM SOAP CreateFolderRequest
+- Fix exact SHA-256 filename filtering during selective restore, /opt/zimbra shared-disk space floor, and $ZB_RUN_DIR temp cleanup
+- Add read-only 'zimbra-backup doctor' health & safety diagnostic command (CLI and TUI Option 9)
+
 * Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.21-1
 - Enable full Backup and Restore on servers without valid SSL certificates (expired/self-signed cert or HTTP-only zimbraMailMode=http)
 - Add zb_zmprov_write with automatic direct-LDAP (zmprov -l) fallback on Java PKIX errors plus curl -k SOAP FlushCacheRequest
