@@ -681,6 +681,169 @@ zb_tui_jobs_menu() {
     done
 }
 
+# Interactive live Zimbra account picker for ad-hoc backup (Enter = list all, keyword filter, numbers/ranges, or direct email(s))
+zb_tui_select_live_users() {
+    ZB_PICKED_USERS_CSV=""
+    zb_ensure_state_dirs || return 1
+
+    local -a all_live=()
+    if command -v zmprov >/dev/null 2>&1; then
+        zb_info "Loading live Zimbra accounts..."
+        local live_tmp="" dl_tmp="" filt_tmp=""
+        live_tmp="$(mktemp "$ZB_RUN_DIR/.live_accs.XXXXXX" 2>/dev/null || printf '')"
+        if [[ -n "$live_tmp" ]]; then
+            if zb_list_active_accounts "$live_tmp" 2>/dev/null && [[ -s "$live_tmp" ]]; then
+                dl_tmp="$(mktemp "$ZB_RUN_DIR/.live_dls.XXXXXX" 2>/dev/null || printf '')"
+                if [[ -n "$dl_tmp" ]]; then
+                    zmprov -l gadl </dev/null 2>/dev/null | tr -d '\r' | LC_ALL=C sort -u > "$dl_tmp" || true
+                    if [[ -s "$dl_tmp" ]]; then
+                        filt_tmp="$(mktemp "$ZB_RUN_DIR/.live_filt.XXXXXX" 2>/dev/null || printf '')"
+                        if [[ -n "$filt_tmp" ]]; then
+                            grep -Fvxf "$dl_tmp" "$live_tmp" > "$filt_tmp" 2>/dev/null || true
+                            mv -f -- "$filt_tmp" "$live_tmp"
+                        fi
+                    fi
+                    rm -f -- "$dl_tmp"
+                fi
+                local acc_line
+                while IFS= read -r acc_line; do
+                    [[ -n "$acc_line" ]] && all_live+=("$acc_line")
+                done < "$live_tmp"
+            fi
+            rm -f -- "$live_tmp"
+        fi
+    fi
+
+    # Fallback to direct email prompt if LDAP listing returned empty
+    if (( ${#all_live[@]} == 0 )); then
+        local direct_in
+        direct_in="$(zb_tui_prompt_default "Account email(s) (comma-separated, 0 to cancel)" "")"
+        [[ -n "$direct_in" && "$direct_in" != "0" ]] || return 1
+        ZB_PICKED_USERS_CSV="$direct_in"
+        return 0
+    fi
+
+    zb_msg "Found ${#all_live[@]} live account(s) on Zimbra server."
+    while true; do
+        local kw=""
+        kw="$(zb_tui_prompt_default "Filter accounts by keyword/domain (Enter = list all, email(s), or '0' to cancel)" "")"
+        if [[ "$kw" == "0" || "${kw,,}" == "q" ]]; then
+            return 1
+        fi
+
+        # If user typed valid email(s) directly at the filter prompt, accept immediately
+        if [[ "$kw" == *@* ]]; then
+            local -a direct_toks=() direct_ok=()
+            local d_tok all_direct_valid=1
+            IFS=',' read -r -a direct_toks <<< "$kw"
+            for d_tok in "${direct_toks[@]}"; do
+                d_tok="$(zb_trim "$d_tok")"
+                [[ -n "$d_tok" ]] || continue
+                if zb_valid_email "$d_tok"; then
+                    direct_ok+=("$d_tok")
+                else
+                    all_direct_valid=0
+                    break
+                fi
+            done
+            if (( all_direct_valid == 1 && ${#direct_ok[@]} > 0 )); then
+                local joined_d="" item_d
+                for item_d in "${direct_ok[@]}"; do
+                    joined_d="${joined_d:+${joined_d},}${item_d}"
+                done
+                ZB_PICKED_USERS_CSV="$joined_d"
+                return 0
+            fi
+        fi
+
+        local -a matched=()
+        local u
+        for u in "${all_live[@]}"; do
+            if [[ -z "$kw" || "${u,,}" == *"${kw,,}"* ]]; then
+                matched+=("$u")
+            fi
+        done
+
+        if (( ${#matched[@]} == 0 )); then
+            zb_warn "No live accounts matched keyword '$kw'. Try another keyword or press Enter to list all."
+            continue
+        fi
+
+        zb_msg "------------------------------------------------------------"
+        local i=0
+        while (( i < ${#matched[@]} )); do
+            printf '  %4d) %s\n' "$((i + 1))" "${matched[$i]}"
+            i=$((i + 1))
+        done
+        zb_msg "------------------------------------------------------------"
+        if [[ -n "$kw" ]]; then
+            zb_msg "Showing ${#matched[@]}/${#all_live[@]} account(s) matching '${kw}'."
+        else
+            zb_msg "Showing all ${#matched[@]} live account(s)."
+        fi
+
+        local raw_sel=""
+        raw_sel="$(zb_tui_prompt_default "Enter number(s) (e.g. 1,3,5 or 1-3), 'r' to re-filter, or email(s) (0 to cancel)" "0")"
+        if [[ "$raw_sel" == "0" || -z "$raw_sel" ]]; then
+            return 1
+        fi
+        if [[ "${raw_sel,,}" == "r" ]]; then
+            continue
+        fi
+
+        local -a chosen=() toks=()
+        local -A seen_pick=()
+        local tok r_lo r_hi r_cur pick_em
+        IFS=',' read -r -a toks <<< "$raw_sel"
+        for tok in "${toks[@]}"; do
+            tok="$(zb_trim "$tok")"
+            [[ -n "$tok" ]] || continue
+            if [[ "$tok" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+                r_lo="$((10#${BASH_REMATCH[1]}))"
+                r_hi="$((10#${BASH_REMATCH[2]}))"
+                if (( r_lo >= 1 && r_hi <= ${#matched[@]} && r_lo <= r_hi )); then
+                    r_cur="$r_lo"
+                    while (( r_cur <= r_hi )); do
+                        pick_em="${matched[$((r_cur - 1))]}"
+                        if [[ -z "${seen_pick[$pick_em]:-}" ]]; then
+                            seen_pick["$pick_em"]=1
+                            chosen+=("$pick_em")
+                        fi
+                        r_cur=$((r_cur + 1))
+                    done
+                else
+                    zb_warn "Skipping out-of-range selection: $tok"
+                fi
+            elif [[ "$tok" =~ ^[0-9]+$ ]] && (( 10#$tok >= 1 && 10#$tok <= ${#matched[@]} )); then
+                pick_em="${matched[$((10#$tok - 1))]}"
+                if [[ -z "${seen_pick[$pick_em]:-}" ]]; then
+                    seen_pick["$pick_em"]=1
+                    chosen+=("$pick_em")
+                fi
+            elif zb_valid_email "$tok"; then
+                if [[ -z "${seen_pick[$tok]:-}" ]]; then
+                    seen_pick["$tok"]=1
+                    chosen+=("$tok")
+                fi
+            else
+                zb_warn "Skipping invalid entry: $tok"
+            fi
+        done
+
+        if (( ${#chosen[@]} == 0 )); then
+            zb_warn "No valid account selected."
+            continue
+        fi
+
+        local joined="" c_item
+        for c_item in "${chosen[@]}"; do
+            joined="${joined:+${joined},}${c_item}"
+        done
+        ZB_PICKED_USERS_CSV="$joined"
+        return 0
+    done
+}
+
 zb_tui_run_backup_menu() {
     zb_load_settings || true
     zb_tui_header "RUN BACKUP NOW"
@@ -706,8 +869,12 @@ zb_tui_run_backup_menu() {
             ;;
         3)
             local emails dir_override tip_dir adhoc_req_mount="$REQUIRE_MOUNTPOINT"
-            emails="$(zb_tui_prompt_default "Account email(s) (comma-separated)" "")"
+            if ! zb_tui_select_live_users; then
+                return 0
+            fi
+            emails="$ZB_PICKED_USERS_CSV"
             [[ -n "$emails" ]] || return 0
+            zb_info "Selected account(s): $emails"
             while true; do
                 dir_override="$(zb_tui_prompt_default "Backup storage directory (saved under <dir>/account)" "$DEFAULT_BACKUP_DIR")"
                 dir_override="$(zb_normalize_dir_input "$dir_override")"

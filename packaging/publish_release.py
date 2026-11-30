@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.22"
+    version = "0.3.23"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -89,6 +89,8 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **Interactive Live Account Picker in TUI Menu 2 -> Option 3 (Ad-hoc Account Backup)**:
+  - Press Enter to list all live Zimbra user accounts with numbers (automatically excluding system accounts and distribution lists), filter by keyword/domain, pick by numbers/ranges (`1,3,5` or `1-3`), re-filter (`r`), or paste email(s) directly.
 - **Zero-Impact Live Mail Server Protection & Full LDAP Batching**:
   - Consolidates port configuration lookups (`gs`/`gcf`), Domain (`gd`), Distribution List (`gdl`), Account (`ga`), and Signature (`gsig`) exports into single `zmprov -l -f` batch calls (eliminating dozens to hundreds of JVM startups).
   - Batches multi-account and multi-DL LDAP restore writes via `zb_zmprov_batch`, uses zero-JVM `curl` SOAP `CreateFolderRequest` first for `--mode subfolder`, and caches Java PKIX SSL broken state (`ZB_SOAP_SSL_BROKEN`) so failing `zmsoap` JVMs are never respawned on token refreshes or SOAP faults.
@@ -99,7 +101,7 @@ def main():
 - **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 9)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **356/356** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **362/362** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`

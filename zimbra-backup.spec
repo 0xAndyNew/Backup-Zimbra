@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.22
+Version:        0.3.23
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -125,6 +125,9 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.23-1
+- Add interactive live Zimbra account search and numbered/range picker to TUI Menu 2 Option 3 (Ad-hoc account backup)
+
 * Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.22-1
 - Batch Domain (gd) and Distribution List (gdl) LDAP exports and port configuration lookup into single zmprov -l -f calls
 - Cache Java PKIX SSL broken state across token refreshes and skip redundant zmsoap JVMs on SOAP faults

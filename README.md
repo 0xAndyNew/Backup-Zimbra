@@ -1,4 +1,4 @@
-# Zimbra Backup & Restore (`zimbra-backup` v0.3.22)
+# Zimbra Backup & Restore (`zimbra-backup` v0.3.23)
 
 [![Release](https://img.shields.io/github/v/release/0xAndyNew/Backup-Zimbra?color=brightgreen&label=Release)](https://github.com/0xAndyNew/Backup-Zimbra/releases)
 [![CI](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml)
@@ -8,7 +8,7 @@
 [![Packages](https://img.shields.io/badge/Packages-RPM_%7C_DEB-success.svg)]()
 [![Bash](https://img.shields.io/badge/Bash-4.2%2B-lightgrey.svg)]()
 [![Encoding](https://img.shields.io/badge/Encoding-100%25_Pure_7--bit_ASCII-brightgreen.svg)]()
-[![Tests](https://img.shields.io/badge/Tests-356%2F356_Passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-362%2F362_Passing-brightgreen.svg)]()
 
 > 🌐 **[English Documentation](README_EN.md)** | **[Tài liệu Tiếng Việt](README.md)** | **[Hướng dẫn sử dụng chi tiết từng bước](HUONG_DAN_SU_DUNG.md)**
 
@@ -22,13 +22,13 @@ Bộ công cụ đóng gói `.rpm` và `.deb` hợp nhất chuyên nghiệp dàn
 
 ### 1. Trên RHEL / CentOS / Rocky Linux / AlmaLinux (7, 8, 9):
 ```bash
-curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.22/zimbra-backup-0.3.22-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
+curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.23/zimbra-backup-0.3.23-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
 ```
 *(Cài đặt trực tiếp gói đơn qua `rpm -Uvh`, hoàn toàn không động tới repo hệ điều hành hay bất kỳ lệnh cập nhật hệ thống nào).*
 
 ### 2. Trên Ubuntu 18.04 / 20.04 / 22.04 LTS (Debian):
 ```bash
-curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.22/zimbra-backup_0.3.22-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
+curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.23/zimbra-backup_0.3.23-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
 ```
 *(Tuyệt đối không chạy `apt update` hay cập nhật hệ điều hành trên máy chủ Zimbra; từ v0.3.18 gói DEB chỉ phụ thuộc `mawk | gawk` có sẵn mặc định trên Ubuntu nên `dpkg -i` cài thành công ngay không cần `apt`).*
 
@@ -65,7 +65,7 @@ sudo dpkg -P zimbra-backup
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.22) - mail.domain.com
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.23) - mail.domain.com
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -88,7 +88,7 @@ Select [0-9]:
 
 ## 📊 Bảng so sánh tính năng vượt trội
 
-| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.22 |
+| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.23 |
 |---|:---:|:---:|:---:|
 | **Chi phí bản quyền** | Miễn phí | Rất đắt đỏ theo năm | **100% Miễn phí & Open Source (MIT)** |
 | **Gói cài đặt chuẩn OS** | ❌ Không có (file rời) | Có | **✅ Đầy đủ gói RPM & DEB** |
@@ -110,9 +110,11 @@ Select [0-9]:
 
 ---
 
-## 🌟 Điểm nổi bật trong phiên bản v0.3.22
+## 🌟 Điểm nổi bật trong phiên bản v0.3.23
 
-1. **Tối Ưu Zero-Impact Bảo Vệ Tuyệt Đối Mail Server Đang Chạy**:
+1. **Chọn Tài Khoản Trực Quan Khi Backup Lẻ (`Menu 2 -> Mục 3`)**:
+   - Bấm **Enter** để liệt kê toàn bộ tài khoản người dùng đang có trên Zimbra (tự loại bỏ tài khoản hệ thống và nhóm DL), hỗ trợ lọc theo từ khóa/domain, chọn theo số thứ tự hoặc dải số (`1,3,5` hoặc `1-3`), lọc lại (`r`), hoặc dán thẳng email.
+2. **Tối Ưu Zero-Impact Bảo Vệ Tuyệt Đối Mail Server Đang Chạy**:
    - Gộp xuất toàn bộ Domain (`gd`), Distribution List (`gdl`), Account (`ga`), Chữ ký (`gsig`) và cấu hình cổng vào các batch `zmprov -l -f` duy nhất, giảm hàng trăm tiến trình Java JVM xuống vài giây xử lý; khôi phục hàng loạt LDAP (`zb_zmprov_batch`) và tạo thư mục `subfolder` qua `curl` SOAP **0 JVM**.
    - Lưu trạng thái lỗi chứng chỉ SSL PKIX để không bao giờ gọi lại `zmsoap` dư thừa, hoạt động trơn tru trên cả server hết hạn SSL lẫn thuần HTTP (`8080/80`), đồng thời bảo vệ dung lượng tối thiểu khi lưu chung phân vùng với `/opt/zimbra`.
 2. **Tự Phục Hồi Chuỗi & Chịu Lỗi Cục Bộ Thông Minh (Partial-Success Self-Healing)**:
