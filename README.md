@@ -1,4 +1,4 @@
-# Zimbra Backup & Restore (`zimbra-backup` v0.3.18)
+# Zimbra Backup & Restore (`zimbra-backup` v0.3.19)
 
 [![Release](https://img.shields.io/github/v/release/0xAndyNew/Backup-Zimbra?color=brightgreen&label=Release)](https://github.com/0xAndyNew/Backup-Zimbra/releases)
 [![CI](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml)
@@ -8,7 +8,7 @@
 [![Packages](https://img.shields.io/badge/Packages-RPM_%7C_DEB-success.svg)]()
 [![Bash](https://img.shields.io/badge/Bash-4.2%2B-lightgrey.svg)]()
 [![Encoding](https://img.shields.io/badge/Encoding-100%25_Pure_7--bit_ASCII-brightgreen.svg)]()
-[![Tests](https://img.shields.io/badge/Tests-306%2F306_Passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-320%2F320_Passing-brightgreen.svg)]()
 
 > 🌐 **[English Documentation](README_EN.md)** | **[Tài liệu Tiếng Việt](README.md)** | **[Hướng dẫn sử dụng chi tiết từng bước](HUONG_DAN_SU_DUNG.md)**
 
@@ -22,13 +22,13 @@ Bộ công cụ đóng gói `.rpm` và `.deb` hợp nhất chuyên nghiệp dàn
 
 ### 1. Trên RHEL / CentOS / Rocky Linux / AlmaLinux (7, 8, 9):
 ```bash
-curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.18/zimbra-backup-0.3.18-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
+curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.19/zimbra-backup-0.3.19-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
 ```
 *(Cài đặt trực tiếp gói đơn qua `rpm -Uvh`, hoàn toàn không động tới repo hệ điều hành hay bất kỳ lệnh cập nhật hệ thống nào).*
 
 ### 2. Trên Ubuntu 18.04 / 20.04 / 22.04 LTS (Debian):
 ```bash
-curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.18/zimbra-backup_0.3.18-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
+curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.19/zimbra-backup_0.3.19-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
 ```
 *(Tuyệt đối không chạy `apt update` hay cập nhật hệ điều hành trên máy chủ Zimbra; từ v0.3.18 gói DEB chỉ phụ thuộc `mawk | gawk` có sẵn mặc định trên Ubuntu nên `dpkg -i` cài thành công ngay không cần `apt`).*
 
@@ -64,7 +64,7 @@ sudo dpkg -P zimbra-backup
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.18) - mail.domain.com
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.19) - mail.domain.com
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -86,7 +86,7 @@ Select [0-8]:
 
 ## 📊 Bảng so sánh tính năng vượt trội
 
-| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.18 |
+| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.19 |
 |---|:---:|:---:|:---:|
 | **Chi phí bản quyền** | Miễn phí | Rất đắt đỏ theo năm | **100% Miễn phí & Open Source (MIT)** |
 | **Gói cài đặt chuẩn OS** | ❌ Không có (file rời) | Có | **✅ Đầy đủ gói RPM & DEB** |
@@ -108,25 +108,17 @@ Select [0-8]:
 
 ---
 
-## 🌟 Điểm nổi bật trong phiên bản v0.3.18
+## 🌟 Điểm nổi bật trong phiên bản v0.3.19
 
-1. **Kiểm Tra & Tự Cập Nhật Phiên Bản Có Xác Nhận (`TUI Mục 8` & `zimbra-backup update`)**:
-   - Bổ sung mục **`8) Check for Updates`** trong Main Menu TUI và lệnh **`zimbra-backup update [--check] [--yes]`** trên CLI.
-   - Tự động đối chiếu phiên bản `VERSION-RELEASE` với bản mới nhất trên GitHub Releases (có cơ chế fallback qua redirect + `SHA256SUMS` khi gặp rate-limit API).
-   - Luôn hiển thị chi tiết phiên bản cũ/mới và hỏi **`Update now? [y/N]`** (mặc định **No**) trước khi thực hiện.
-   - Cơ chế **Root Supervisor (exit 42)**: tiến trình `root` bàn giao giao diện về user `zimbra` như thường lệ; khi bạn chọn **Yes**, `root` giữ khóa `operation.lock`, tải gói về thư mục riêng của `root`, kiểm tra mã **SHA-256** + tên gói, rồi cài **chỉ riêng gói `zimbra-backup`** qua `rpm -Uvh` hoặc `dpkg -i`.
-   - **Tuyệt đối an toàn cho server email**: không chạy `apt update`, `dnf update`, `yum update`, không động tới `/opt/zimbra` hay dịch vụ mail đang chạy, giữ nguyên toàn bộ cấu hình Job & Crontab.
-
-2. **Tương Thích Hoàn Hảo Ubuntu Zero-APT (`mawk | gawk`)**:
-   - Chuẩn hóa toàn bộ biểu thức `awk` tương thích `mawk` (mặc định trên Ubuntu 18.04 / 20.04 / 22.04 LTS) và cập nhật phụ thuộc DEB thành `mawk | gawk`, giúp lệnh `dpkg -i` chạy thành công ngay trên Ubuntu mà không cần `apt`.
-
-3. **Hỗ Trợ Forever Forward Incremental (FFI) & Synthetic Full Backup (SFB)**:
-   - FFI kéo Full duy nhất 1 lần đầu, các lần sau kéo delta siêu nhẹ và tự động merge cục bộ khi vượt `KEEP_COUNT`.
-   - SFB tổng hợp bản Full mới cục bộ từ chain và delta trước đó với 0 tải JVM lên Zimbra live, kèm thư mục tự định danh (`Forever-Forward-Incremental`, `Synthetic-Full-Backup`, `Standard-Incremental`, `Standard-Full`).
-
-4. **Bảo Toàn Tuyệt Đối Chuẩn 100% Pure 7-bit ASCII & 306/306 Bài Kiểm Thử Đạt**:
-   - Đạt 306/306 bài kiểm thử tự động đầu-cuối với 0 lỗi.
-   - Toàn bộ 16 file đóng gói giữ vững 100% Pure 7-bit ASCII và chuẩn xuống dòng Unix LF (`\n`).
+1. **Xác Thực Admin Chịu Lỗi SSL PKIX (`curl -k` SOAP 1.1 `AuthRequest`)**:
+   - Tự động chuyển sang xác thực SOAP 1.1 trực tiếp bằng `curl -k` (đọc `zimbra_ldap_user`/`zimbra_ldap_password` qua `zmlocalconfig`, lưu file tạm `0600`) khi chứng chỉ SSL nội bộ của Zimbra bị hết hạn hoặc lỗi Java `PKIX path validation failed`, giúp backup vẫn chạy tốc độ cao (0 JVM) đồng thời cảnh báo quản trị viên kiểm tra `zmcertmgr viewdeployedcrt`.
+2. **Tăng Tốc Xuất LDAP Thực Chiến ~500x & Bảo Toàn Đầy Đủ Chữ Ký**:
+   - Tự động bóc tiền tố `prov> ` của `zmprov -l -f` (giảm thời gian xuất LDAP 351 tài khoản từ ~36,5 phút xuống vài giây) và nhận diện đầy đủ thuộc tính chữ ký hiện đại (`zimbraPrefDefaultSignatureId`, `zimbraPrefForwardReplySignatureId`).
+3. **Gia Cố Synthetic Full (SFB), Forever Forward Incremental (FFI) & Remote FTP/SFTP**:
+   - Giải nén/gộp `.tgz` ngay trên phân vùng lưu backup thay vì `/var` (`$ZB_RUN_DIR`) để bảo vệ ổ hệ điều hành.
+   - Sửa thứ tự merge FFI khi `PRUNE_TIMING=before`, xóa bản cũ trên FTP/SFTP an toàn theo chuỗi (không làm mồ côi incremental), bổ sung `-t 0` cho `zmmailbox`, sửa race condition file log tạm và thêm cơ chế **Fail-fast** hiển thị chi tiết nguyên nhân lỗi thật.
+4. **Kiểm Tra & Tự Cập Nhật Phiên Bản (`TUI Mục 8` & `zimbra-backup update`) & 320/320 Bài Kiểm Thử Đạt**:
+   - Giữ trọn vẹn tính năng tự kiểm tra & nâng cấp qua GitHub Releases có xác nhận `[y/N]` + xác minh SHA-256, tương thích Ubuntu Zero-APT (`mawk | gawk`), 100% Pure 7-bit ASCII và chuẩn LF trên toàn bộ 16 file đóng gói.
 
 ---
 

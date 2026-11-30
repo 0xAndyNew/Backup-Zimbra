@@ -1,4 +1,4 @@
-# Zimbra Backup & Restore (`zimbra-backup` v0.3.18)
+# Zimbra Backup & Restore (`zimbra-backup` v0.3.19)
 
 [![Release](https://img.shields.io/github/v/release/0xAndyNew/Backup-Zimbra?color=brightgreen&label=Release)](https://github.com/0xAndyNew/Backup-Zimbra/releases)
 [![CI](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml)
@@ -8,7 +8,7 @@
 [![Packages](https://img.shields.io/badge/Packages-RPM_%7C_DEB-success.svg)]()
 [![Bash](https://img.shields.io/badge/Bash-4.2%2B-lightgrey.svg)]()
 [![Encoding](https://img.shields.io/badge/Encoding-100%25_Pure_7--bit_ASCII-brightgreen.svg)]()
-[![Tests](https://img.shields.io/badge/Tests-306%2F306_Passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-320%2F320_Passing-brightgreen.svg)]()
 
 > 🌐 **[English Documentation](README_EN.md)** | **[Tài liệu Tiếng Việt](README.md)** | **[Hướng dẫn sử dụng chi tiết (VI)](HUONG_DAN_SU_DUNG.md)**
 
@@ -22,13 +22,13 @@ Works for both **Fresh Installation** and **Upgrading** from an older release (a
 
 ### 1. On RHEL / CentOS / Rocky Linux / AlmaLinux (7, 8, 9):
 ```bash
-curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.18/zimbra-backup-0.3.18-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
+curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.19/zimbra-backup-0.3.19-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
 ```
 *(Installs only the single RPM package directly via `rpm -Uvh`; never refreshes OS repos or triggers any system-wide updates).*
 
 ### 2. On Ubuntu 18.04 / 20.04 / 22.04 LTS (Debian):
 ```bash
-curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.18/zimbra-backup_0.3.18-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
+curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.19/zimbra-backup_0.3.19-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
 ```
 *(Never run `apt update` or OS updates on Zimbra servers; starting from v0.3.18 the DEB depends only on `mawk | gawk`, pre-installed on Ubuntu, so `dpkg -i` succeeds immediately with zero `apt` invocations).*
 
@@ -64,7 +64,7 @@ sudo dpkg -P zimbra-backup
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.18) - mail.domain.com
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.19) - mail.domain.com
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -86,7 +86,7 @@ Select [0-8]:
 
 ## 📊 Feature Comparison Matrix
 
-| Core Feature | Generic Shell Scripts | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.18 |
+| Core Feature | Generic Shell Scripts | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.19 |
 |---|:---:|:---:|:---:|
 | **License Cost** | Free | High Annual Subscription | **100% Free & Open Source (MIT)** |
 | **Native Packages** | ❌ None (scattered files) | Included | **✅ Native RPM & DEB packages** |
@@ -108,24 +108,17 @@ Select [0-8]:
 
 ---
 
-## 🌟 Highlights in Version v0.3.18
+## 🌟 Highlights in Version v0.3.19
 
-1. **Built-in Version Check & Confirmed Self-Update (`TUI Option 8` & `zimbra-backup update`)**:
-   - Added **`8) Check for Updates`** in the Main TUI Menu and **`zimbra-backup update [--check] [--yes]`** on the CLI.
-   - Compares installed `VERSION-RELEASE` against the latest GitHub Release (with redirect + `SHA256SUMS` fallback if API rate-limited) and prompts **`Update now? [y/N]`** (defaults to **No**).
-   - **Root Supervisor Hand-off (exit 42)**: TUI continues running unprivileged as `zimbra`; when you confirm **Yes**, the root supervisor acquires `operation.lock`, downloads to a root-owned temp dir, verifies **SHA-256** and package name, and installs ONLY `zimbra-backup` via `rpm -Uvh` or `dpkg -i`.
-   - **Zero OS / Mail Disruption**: never runs `apt update`, `dnf update`, or `yum update`, never touches `/opt/zimbra` or running Zimbra services, and preserves all Jobs, settings, and crontab schedules.
-
-2. **Ubuntu Zero-APT Compatibility (`mawk | gawk`)**:
-   - Standardized all `awk` expressions to POSIX ERE compatible with Ubuntu's default `mawk` and updated DEB `Depends` to `mawk | gawk`, so `dpkg -i` works out-of-the-box on Ubuntu 18.04 / 20.04 / 22.04 LTS without `apt`.
-
-3. **Forever Forward Incremental (FFI) & Synthetic Full Backup (SFB)**:
-   - FFI takes a single initial Full and locally merges the oldest delta into the base Full when exceeding `KEEP_COUNT`.
-   - SFB synthesizes standalone Full snapshots locally from the chain with zero live Zimbra JVM load, organized in self-describing directories (`Forever-Forward-Incremental`, `Synthetic-Full-Backup`, `Standard-Incremental`, `Standard-Full`).
-
-4. **100% Pure 7-bit ASCII & 306/306 Passing Automated Tests**:
-   - Zero non-ASCII characters and strict Unix LF line endings across all 16 packaged files.
-   - 306 automated test assertions passing with 0 defects.
+1. **SSL-Resilient Admin Auth (`curl -k` SOAP 1.1 `AuthRequest` Fallback)**:
+   - Automatically falls back to native `curl -k` SOAP 1.1 `AuthRequest` using `zmlocalconfig` credentials (inside `0600` temp files, zero secrets on argv) if local Zimbra SSL certs fail Java PKIX validation (`CertPathValidatorException`), keeping 0-JVM backups running at wire speed while warning admins to renew via `zmcertmgr viewdeployedcrt`.
+2. **~500x Faster Real-Server LDAP Batch Export & Complete Signature Backup**:
+   - Strips real Zimbra `prov> ` prompt prefixes from `zmprov -l -f` batch output (cutting 351-account LDAP export from ~36.5 minutes down to a few seconds) and detects modern signature attributes (`zimbraPrefDefaultSignatureId`, `zimbraPrefForwardReplySignatureId`).
+3. **Hardened Synthetic Full (SFB), Forever Forward Incremental (FFI), & Remote FTP/SFTP**:
+   - Extracts and merges `.tgz` archives directly on the backup storage filesystem instead of `/var` (`$ZB_RUN_DIR`) to protect OS root disk space.
+   - Fixes FFI `PRUNE_TIMING=before` step sequencing, chain-safe remote FTP/SFTP pruning (never orphaning incrementals), `-t 0` timeout on `zmmailbox`, worker stderr race conditions, and fail-fast early abort with detailed error diagnostics.
+4. **Built-in Self-Update (`TUI Option 8` & `zimbra-backup update`) & 320/320 Passing Tests**:
+   - Retains GitHub Releases version check & verified self-update (`[y/N]` prompt + SHA-256), Ubuntu Zero-APT (`mawk | gawk`) compatibility, and 100% pure 7-bit ASCII / Unix LF across all 16 packaged files.
 
 ---
 

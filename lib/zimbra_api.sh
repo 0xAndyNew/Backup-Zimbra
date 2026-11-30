@@ -7,6 +7,18 @@ ZB_REST_PORT=""
 ZB_AUTH_CFG_FILE=""
 ZB_AUTH_TOKEN_TIME=0
 ZB_AUTH_TOKEN_USES=0
+ZB_LAST_EXPORT_ERR=""
+ZB_SOAP_SSL_WARNED=0
+
+zb_xml_escape() {
+    local s="${1-}"
+    s="${s//&/&amp;}"
+    s="${s//</&lt;}"
+    s="${s//>/&gt;}"
+    s="${s//\"/&quot;}"
+    s="${s//\'/&apos;}"
+    printf '%s' "$s"
+}
 
 # Tracked attributes restored cleanly per account from unfolded LDIF
 ZB_ACCOUNT_ATTR_KEYS=(
@@ -99,18 +111,29 @@ zb_detect_rest_port() {
     [[ "$p2" =~ ^[0-9]+$ ]] && candidates+=("$p2")
     candidates+=("443")
 
+    local fallback_cand=""
     for cand in "${candidates[@]}"; do
-        # Probe /service/home/ endpoint. A valid mailbox servlet returns 401, 400, 302, 403, or 200.
-        # It must NOT return 404 (endpoint missing) or 000 (port closed/unreachable).
-        code="$(curl -k -s --connect-timeout 3 --max-time 6 -o /dev/null -w '%{http_code}' \
+        # Probe /service/home/ endpoint with Host header.
+        # Prefer direct UserServlet responses (200, 400, 401); remember 302/403 only as fallback.
+        code="$(curl -k -s --connect-timeout 3 --max-time 6 -H "Host: ${srv_host}" -o /dev/null -w '%{http_code}' \
             "https://127.0.0.1:${cand}/service/home/" 2>/dev/null || printf '000')"
-        if [[ "$code" =~ ^(200|302|400|401|403)$ ]]; then
+        if [[ "$code" =~ ^(200|400|401)$ ]]; then
             ZB_REST_PORT="$cand"
             export ZB_REST_PORT
             printf '%s' "$ZB_REST_PORT"
             return 0
         fi
+        if [[ -z "$fallback_cand" && "$code" =~ ^(302|403)$ ]]; then
+            fallback_cand="$cand"
+        fi
     done
+
+    if [[ -n "$fallback_cand" ]]; then
+        ZB_REST_PORT="$fallback_cand"
+        export ZB_REST_PORT
+        printf '%s' "$ZB_REST_PORT"
+        return 0
+    fi
 
     ZB_REST_PORT="${p0:-${p1:-8443}}"
     export ZB_REST_PORT
@@ -127,19 +150,102 @@ zb_cleanup_auth_token() {
 }
 
 zb_fetch_raw_admin_token() {
-    local token=""
+    local token="" zmsoap_err_file="" zmsoap_err=""
     if command -v zmsoap >/dev/null 2>&1; then
-        token="$(zmsoap -z -v AuthRequest 2>/dev/null | awk '
-            match($0, /<authToken>[^<]+<\/authToken>/) {
-                s = substr($0, RSTART + 11, RLENGTH - 23)
-                print s
-                exit
-            }
-        ')" || true
+        zb_ensure_state_dirs 2>/dev/null || true
+        zmsoap_err_file="$(mktemp "$ZB_RUN_DIR/.zmsoap_auth_err.XXXXXX" 2>/dev/null || printf '')"
+        if [[ -n "$zmsoap_err_file" ]]; then
+            token="$(zmsoap -z -v AuthRequest 2>"$zmsoap_err_file" | awk '
+                match($0, /<authToken>[^<]+<\/authToken>/) {
+                    s = substr($0, RSTART + 11, RLENGTH - 23)
+                    print s
+                    exit
+                }
+            ')" || true
+            if [[ -z "$token" && -s "$zmsoap_err_file" ]]; then
+                zmsoap_err="$(head -n 2 "$zmsoap_err_file" | tr '\r\n' ' ')"
+            fi
+            rm -f -- "$zmsoap_err_file"
+        else
+            token="$(zmsoap -z -v AuthRequest 2>/dev/null | awk '
+                match($0, /<authToken>[^<]+<\/authToken>/) {
+                    s = substr($0, RSTART + 11, RLENGTH - 23)
+                    print s
+                    exit
+                }
+            ')" || true
+        fi
     fi
-    if [[ -z "$token" ]]; then
-        token="$(zmprov gao </dev/null 2>/dev/null | awk '/^authToken:/ {print $2; exit}')" || true
+
+    # Fallback: native curl -k SOAP 1.1 AuthRequest using localconfig credentials.
+    # Succeeds in ~10ms with 0 JVM and works even when local SSL cert fails Java PKIX validation
+    # (e.g. expired or untrusted self-signed certificate on localhost:7071).
+    if [[ -z "$token" ]] && command -v zmlocalconfig >/dev/null 2>&1; then
+        if [[ -n "$zmsoap_err" && "$ZB_SOAP_SSL_WARNED" == "0" ]]; then
+            if [[ "$zmsoap_err" == *PKIX* || "$zmsoap_err" == *SSLHandshakeException* || "$zmsoap_err" == *CertPathValidatorException* ]]; then
+                ZB_SOAP_SSL_WARNED=1
+                zb_log "WARNING: Local Zimbra SSL certificate failed Java PKIX validation (${zmsoap_err}). Using curl -k SOAP auth; verify/renew certificate with 'zmcertmgr viewdeployedcrt'." >&2
+            fi
+        fi
+
+        local lc_user="" lc_pass="" admin_port="" srv_host=""
+        lc_user="$(zmlocalconfig -s -m nokey zimbra_ldap_user 2>/dev/null || printf 'zimbra')"
+        lc_user="$(zb_trim "$lc_user")"
+        [[ -n "$lc_user" ]] || lc_user="zimbra"
+        lc_pass="$(zmlocalconfig -s -m nokey zimbra_ldap_password 2>/dev/null || printf '')"
+        lc_pass="${lc_pass//$'\r'/}"
+        lc_pass="${lc_pass//$'\n'/}"
+
+        if [[ -n "$lc_pass" ]]; then
+            admin_port="$(zb_detect_admin_port)"
+            srv_host="${ZB_SERVER_HOST:-}"
+            [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
+            zb_ensure_state_dirs || return 1
+
+            local auth_cfg="" auth_req=""
+            auth_cfg="$(mktemp "$ZB_RUN_DIR/.soap_acfg.XXXXXX" 2>/dev/null || printf '')"
+            auth_req="$(mktemp "$ZB_RUN_DIR/.soap_areq.XXXXXX" 2>/dev/null || printf '')"
+            if [[ -n "$auth_cfg" && -n "$auth_req" ]]; then
+                chmod 600 "$auth_cfg" "$auth_req"
+                local esc_user esc_pass
+                esc_user="$(zb_xml_escape "$lc_user")"
+                esc_pass="$(zb_xml_escape "$lc_pass")"
+                {
+                    printf '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">'
+                    printf '<soap:Body><AuthRequest xmlns="urn:zimbraAdmin"><name>%s</name><password>%s</password></AuthRequest></soap:Body>' "$esc_user" "$esc_pass"
+                    printf '</soap:Envelope>'
+                } > "$auth_req"
+                {
+                    printf 'insecure\n'
+                    printf 'silent\n'
+                    printf 'header = "Host: %s"\n' "$srv_host"
+                    printf 'header = "Content-Type: text/xml; charset=utf-8"\n'
+                    printf 'header = "SOAPAction: \"\""\n'
+                    printf 'data-binary = "@%s"\n' "$auth_req"
+                } > "$auth_cfg"
+
+                local resp=""
+                resp="$(curl -K "$auth_cfg" --connect-timeout 5 --max-time 15 \
+                    "https://127.0.0.1:${admin_port}/service/admin/soap" 2>/dev/null || true)"
+                if [[ -z "$resp" && -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
+                    resp="$(curl -K "$auth_cfg" --connect-timeout 5 --max-time 15 \
+                        "https://${srv_host}:${admin_port}/service/admin/soap" 2>/dev/null || true)"
+                fi
+                rm -f -- "$auth_cfg" "$auth_req"
+
+                token="$(awk '
+                    match($0, /<authToken>[^<]+<\/authToken>/) {
+                        s = substr($0, RSTART + 11, RLENGTH - 23)
+                        print s
+                        exit
+                    }
+                ' <<< "$resp")" || true
+            else
+                rm -f -- "$auth_cfg" "$auth_req"
+            fi
+        fi
     fi
+
     token="$(zb_trim "$token")"
     [[ -n "$token" ]] || return 1
     printf '%s' "$token"
@@ -194,6 +300,11 @@ zb_fetch_delegated_token() {
     resp="$(curl -K "$soap_cfg" \
         --connect-timeout 5 --max-time 15 \
         "https://127.0.0.1:${admin_port}/service/admin/soap" 2>/dev/null || true)"
+    if [[ -z "$resp" && -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
+        resp="$(curl -K "$soap_cfg" \
+            --connect-timeout 5 --max-time 15 \
+            "https://${srv_host}:${admin_port}/service/admin/soap" 2>/dev/null || true)"
+    fi
 
     rm -f -- "$soap_cfg" "$soap_req"
 
@@ -214,7 +325,7 @@ zb_fetch_delegated_token() {
     # Fallback to zmsoap CLI if curl to SOAP port was blocked or timed out
     if command -v zmsoap >/dev/null 2>&1; then
         local zmsoap_xml=""
-        zmsoap_xml="$(zmsoap -z -v DelegateAuthRequest/account=@by="name" account="$email" 2>/dev/null || true)"
+        zmsoap_xml="$(zmsoap -z -v "/DelegateAuthRequest/account@by=name=${email}" 2>/dev/null || true)"
         user_tok="$(awk '
             match($0, /<authToken>[^<]+<\/authToken>/) {
                 s = substr($0, RSTART + 11, RLENGTH - 23)
@@ -601,7 +712,13 @@ zb_export_mailbox_archive() {
 
     local port attempt=1 http_code="" ok=0 empty_delta=0 entry_cnt=""
     local cur_auth_cfg="$auth_cfg" priv_auth_cfg="" uauth_cfg=""
+    local last_http_code="" last_zmm_err="" zmm_rc=0
+    ZB_LAST_EXPORT_ERR=""
     port="$(zb_detect_rest_port)"
+
+    local srv_host=""
+    srv_host="${ZB_SERVER_HOST:-}"
+    [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
 
     local admin_tok="" user_tok=""
     if [[ -n "$auth_cfg" && -f "$auth_cfg" ]]; then
@@ -613,10 +730,6 @@ zb_export_mailbox_archive() {
         if [[ -n "$admin_tok" ]]; then
             user_tok="$(zb_fetch_delegated_token "$email" "$admin_tok" 2>/dev/null || true)"
         fi
-
-        local srv_host
-        srv_host="${ZB_SERVER_HOST:-}"
-        [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
 
         if [[ -n "$user_tok" ]]; then
             uauth_cfg="$(mktemp "$ZB_RUN_DIR/.uauth.XXXXXX" 2>/dev/null || printf '')"
@@ -640,6 +753,12 @@ zb_export_mailbox_archive() {
             http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
                 --connect-timeout 30 --max-time 7200 \
                 "https://127.0.0.1:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
+            if [[ "$http_code" == "000" && -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
+                rm -f -- "$out_tgz"
+                http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
+                    --connect-timeout 30 --max-time 7200 \
+                    "https://${srv_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
+            fi
             if [[ "$http_code" == "401" ]]; then
                 local fresh_tok=""
                 fresh_tok="$(zb_fetch_raw_admin_token 2>/dev/null || true)"
@@ -673,6 +792,7 @@ zb_export_mailbox_archive() {
                     fi
                 fi
             fi
+            last_http_code="$http_code"
             if [[ "$http_code" == "204" && "$mode" == "incr" ]]; then
                 rm -f -- "$out_tgz"
                 empty_delta=1
@@ -707,9 +827,10 @@ zb_export_mailbox_archive() {
 
         # Fallback via throttled zmmailbox CLI (serialized to max 1 concurrent JVM)
         rm -f -- "$out_tgz"
-        local zmm_err_log="$ZB_RUN_DIR/.zmm_err.$$.${attempt}.log"
-        local zmm_rc=0
-        if zb_run_zmmailbox_throttled -z -m "$email" getRestURL "$rest_query" > "$out_tgz" 2>"$zmm_err_log"; then
+        local zmm_err_log=""
+        zmm_err_log="$(mktemp "$ZB_RUN_DIR/.zmm_err.XXXXXX" 2>/dev/null || printf '%s/.zmm_err.%s.%s.log' "$ZB_RUN_DIR" "${BASHPID:-$$}" "$attempt")"
+        zmm_rc=0
+        if zb_run_zmmailbox_throttled -t 0 -z -m "$email" getRestURL "$rest_query" > "$out_tgz" 2>"$zmm_err_log"; then
             zmm_rc=0
         else
             zmm_rc=$?
@@ -747,6 +868,13 @@ zb_export_mailbox_archive() {
             ok=1
             break
         fi
+        if [[ -s "$zmm_err_log" ]]; then
+            last_zmm_err="$(head -n 2 "$zmm_err_log" | tr '\r\n' ' ')"
+            last_zmm_err="$(zb_trim "$last_zmm_err")"
+            if (( ${#last_zmm_err} > 180 )); then
+                last_zmm_err="${last_zmm_err:0:177}..."
+            fi
+        fi
         rm -f -- "$zmm_err_log"
 
         attempt=$((attempt + 1))
@@ -758,6 +886,18 @@ zb_export_mailbox_archive() {
 
     if (( ok == 0 )); then
         rm -f -- "$out_tgz"
+        local err_parts=""
+        if [[ -n "$last_http_code" ]]; then
+            err_parts="curl HTTP ${last_http_code} (port ${port})"
+        else
+            err_parts="curl skipped (no auth token)"
+        fi
+        if [[ -n "$last_zmm_err" ]]; then
+            err_parts="${err_parts}; zmmailbox: ${last_zmm_err}"
+        else
+            err_parts="${err_parts}; zmmailbox rc=${zmm_rc}"
+        fi
+        ZB_LAST_EXPORT_ERR="$err_parts"
         return 1
     fi
     if (( empty_delta == 1 )); then

@@ -5,6 +5,7 @@
 
 ZB_SNAP_FORMAT="zb-backup-v2"
 ZB_ACTIVE_WORKER_PIDS=()
+ZB_ACTIVE_MERGE_DIR=""
 
 zb_terminate_active_workers() {
     local p
@@ -409,13 +410,8 @@ zb_plan_incremental_step() {
     fi
 
     if [[ "$force_full" == "1" ]]; then
-        if [[ "$BACKUP_TYPE" == "synthetic_full" ]]; then
-            zb_log "Force-full requested on Synthetic Full job: triggering local Synthetic Full backup."
-            synthetic_full_flag=1
-        else
-            zb_log "Force-full requested (--force-full): starting new Full chain in ${job_root}."
-            return 0
-        fi
+        zb_log "Force-full requested (--force-full): starting new Full chain in ${job_root}."
+        return 0
     fi
 
     local latest_chain="${chains[$((${#chains[@]} - 1))]}"
@@ -688,21 +684,31 @@ zb_export_metadata_stage() {
 
     awk '{ print "ga " $1 }' "$stage_dir/accounts/active_accounts.txt" > "$batch_file"
 
-    if zmprov -l -f "$batch_file" > "$batch_out" 2>/dev/null && [[ -s "$batch_out" ]]; then
+    zmprov -l -f "$batch_file" > "$batch_out" 2>/dev/null || true
+    if [[ -s "$batch_out" ]]; then
         local split_accs_tmp
         split_accs_tmp="$(mktemp "$ZB_RUN_DIR/.split_accs.XXXXXX")" || return 1
         awk -v out_dir="$stage_dir/accounts" -v acc_list="$split_accs_tmp" '
-            /^# name / {
-                if (cur_out != "") close(cur_out)
-                cur_email = $3
-                sub(/\r$/, "", cur_email)
-                if (cur_email != "") {
-                    cur_out = out_dir "/" cur_email ".ldif"
-                    print cur_email >> acc_list
-                }
-            }
             {
-                if (cur_out != "") print > cur_out
+                line = $0
+                sub(/\r$/, "", line)
+                # Real zmprov -f prefixes output lines with "prov> " prompts
+                sub(/^(prov>[[:space:]]*)+/, "", line)
+                if (line ~ /^ga[[:space:]]+/) next
+                if (line ~ /^# name /) {
+                    if (cur_out != "") close(cur_out)
+                    split(line, parts, /[[:space:]]+/)
+                    cur_email = parts[3]
+                    if (cur_email != "") {
+                        cur_out = out_dir "/" cur_email ".ldif"
+                        print cur_email >> acc_list
+                        print line > cur_out
+                    } else {
+                        cur_out = ""
+                    }
+                    next
+                }
+                if (cur_out != "") print line > cur_out
             }
             END {
                 if (cur_out != "") close(cur_out)
@@ -717,7 +723,7 @@ zb_export_metadata_stage() {
                 if ! zb_extract_account_artifacts "$ldif_path" "$stage_dir" "$email"; then
                     zb_warn "Warning extracting artifacts for account: $email"
                 fi
-                if grep -qiE 'zimbraSignatureId|zimbraPrefMailSignature' "$ldif_path"; then
+                if grep -qiE 'zimbraSignatureId|zimbraPrefDefaultSignatureId|zimbraPrefForwardReplySignatureId|zimbraPrefMailSignature' "$ldif_path"; then
                     zb_export_account_signatures "$email" "$stage_dir/signatures/${email}.sigs" || true
                 fi
                 printf '%s\n' "$email" >> "$valid_acc_tmp"
@@ -742,7 +748,7 @@ zb_export_metadata_stage() {
             if ! zb_extract_account_artifacts "$ldif_path" "$stage_dir" "$email"; then
                 zb_warn "Warning extracting artifacts for account: $email"
             fi
-            if grep -qiE 'zimbraSignatureId|zimbraPrefMailSignature' "$ldif_path"; then
+            if grep -qiE 'zimbraSignatureId|zimbraPrefDefaultSignatureId|zimbraPrefForwardReplySignatureId|zimbraPrefMailSignature' "$ldif_path"; then
                 zb_export_account_signatures "$email" "$stage_dir/signatures/${email}.sigs" || true
             fi
             printf '%s\n' "$email" >> "$valid_acc_tmp"
@@ -776,6 +782,7 @@ zb_backup_mailbox_worker() {
 
     local out_tgz="$stage_dir/mailboxes/${email}.tgz"
     if zb_export_mailbox_archive "$email" "$out_tgz" "$step_type" "$cp_from" "$auth_cfg"; then
+        : > "$fail_dir/${idx}.ok"
         if [[ -f "$out_tgz" ]]; then
             local sz
             sz="$(wc -c < "$out_tgz" | awk '{print $1}')"
@@ -784,7 +791,9 @@ zb_backup_mailbox_worker() {
             zb_log "  [OK] ($idx/$total) $email (incremental: no new items)"
         fi
     else
-        zb_log "  [FAIL] ($idx/$total) $email - mailbox export failed after 3 attempts"
+        local reason_sfx=""
+        [[ -n "${ZB_LAST_EXPORT_ERR:-}" ]] && reason_sfx=" [${ZB_LAST_EXPORT_ERR}]"
+        zb_log "  [FAIL] ($idx/$total) $email - mailbox export failed after 3 attempts${reason_sfx}"
         printf '%s\n' "$email" > "$fail_dir/${idx}.fail"
     fi
 }
@@ -815,11 +824,27 @@ zb_export_mailboxes_parallel() {
 
     ZB_ACTIVE_WORKER_PIDS=()
     local -a pids=()
-    local idx=0 email batch_counter=0 now_ts=0
+    local idx=0 email batch_counter=0 now_ts=0 aborted_fast=0
+    local fail_fast_limit="${ZB_FAIL_FAST_THRESHOLD:-8}"
+    [[ "$fail_fast_limit" =~ ^[0-9]+$ ]] || fail_fast_limit=8
     while IFS= read -r email <&3; do
         [[ -n "$email" ]] || continue
         idx=$((idx + 1))
         batch_counter=$((batch_counter + 1))
+
+        # Fail-fast circuit breaker: if first N accounts all fail with 0 successes, abort early
+        if (( fail_fast_limit > 0 && idx > fail_fast_limit )); then
+            shopt -s nullglob
+            local -a cur_oks=("$fail_dir"/*.ok)
+            local -a cur_fails=("$fail_dir"/*.fail)
+            shopt -u nullglob
+            if (( ${#cur_oks[@]} == 0 && ${#cur_fails[@]} >= fail_fast_limit )); then
+                zb_log "ERROR: Fail-fast triggered after ${#cur_fails[@]} consecutive mailbox export failures with 0 successes (systemic auth/SSL/connectivity issue)."
+                zb_terminate_active_workers
+                aborted_fast=1
+                break
+            fi
+        fi
 
         # Re-check free disk space every 10 accounts so large runs never fill the filesystem
         if (( idx > 1 && (idx - 1) % 10 == 0 )); then
@@ -869,11 +894,17 @@ zb_export_mailboxes_parallel() {
     local -a fails=("$fail_dir"/*.fail)
     shopt -u nullglob
     local fail_cnt="${#fails[@]}"
-    if (( fail_cnt > 0 )); then
-        local failed_emails
-        failed_emails="$(cat "$fail_dir"/*.fail | tr '\n' ' ')"
+    if (( fail_cnt > 0 || aborted_fast == 1 )); then
+        local failed_emails=""
+        if (( fail_cnt > 0 )); then
+            failed_emails="$(cat "$fail_dir"/*.fail | tr '\n' ' ')"
+        fi
         rm -rf -- "$fail_dir"
-        zb_err "Mailbox export failed for ${fail_cnt}/${total} account(s): ${failed_emails}"
+        if (( aborted_fast == 1 )); then
+            zb_err "Mailbox export aborted early (fail-fast after ${fail_cnt}/${total} consecutive failures): ${failed_emails}"
+        else
+            zb_err "Mailbox export failed for ${fail_cnt}/${total} account(s): ${failed_emails}"
+        fi
         return 1
     fi
 
@@ -881,7 +912,41 @@ zb_export_mailboxes_parallel() {
     return 0
 }
 
+# Helper: pack an extracted mailbox directory cleanly without adding a leading "./" prefix
+zb_pack_mailbox_dir() {
+    local work_dir="$1"
+    local out_tgz="$2"
+    local -a entries=() rel_entries=()
+    local e
+    shopt -s dotglob nullglob
+    entries=("$work_dir"/*)
+    shopt -u dotglob nullglob
+    if (( ${#entries[@]} == 0 )); then
+        tar -czf "$out_tgz" -C "$work_dir" . 2>/dev/null
+        return $?
+    fi
+    for e in "${entries[@]}"; do
+        rel_entries+=("${e##*/}")
+    done
+    tar -czf "$out_tgz" -C "$work_dir" -- "${rel_entries[@]}" 2>/dev/null
+}
+
+# Helper: extract mailbox tar.gz safely with writable permissions so later delta layers can overwrite
+zb_extract_mailbox_layer() {
+    local src_tgz="$1"
+    local work_dir="$2"
+    if ! tar --overwrite -xzf "$src_tgz" -C "$work_dir" 2>/dev/null; then
+        if ! tar -xzf "$src_tgz" -C "$work_dir" 2>/dev/null; then
+            return 1
+        fi
+    fi
+    chmod -R u+w -- "$work_dir" 2>/dev/null || true
+    return 0
+}
+
 # Merge a base mailbox archive and an incremental delta archive into an updated full archive
+# Uses the backup storage directory (parent of out_tgz) instead of /var ($ZB_RUN_DIR) so large
+# mailboxes never exhaust OS root/var disk space.
 zb_merge_mailbox_archives() {
     local base_tgz="$1"
     local incr_tgz="$2"
@@ -899,19 +964,21 @@ zb_merge_mailbox_archives() {
         return 0
     fi
 
+    local work_base="${out_tgz%/*}"
+    [[ -d "$work_base" && -w "$work_base" ]] || work_base="$ZB_RUN_DIR"
     local work_dir
-    work_dir="$(mktemp -d "$ZB_RUN_DIR/.merge_box.XXXXXX")" || return 1
-    if ! tar -xzf "$base_tgz" -C "$work_dir" 2>/dev/null; then
+    work_dir="$(mktemp -d "${work_base}/.merge_box.XXXXXX")" || return 1
+    if ! zb_extract_mailbox_layer "$base_tgz" "$work_dir"; then
         zb_err "Corrupted base archive during mailbox merge: $base_tgz"
         rm -rf -- "$work_dir"
         return 1
     fi
-    if ! tar -xzf "$incr_tgz" -C "$work_dir" 2>/dev/null; then
+    if ! zb_extract_mailbox_layer "$incr_tgz" "$work_dir"; then
         zb_err "Corrupted delta archive during mailbox merge: $incr_tgz"
         rm -rf -- "$work_dir"
         return 1
     fi
-    if ! tar -czf "$out_tgz" -C "$work_dir" . 2>/dev/null; then
+    if ! zb_pack_mailbox_dir "$work_dir" "$out_tgz"; then
         zb_err "Failed to recompress merged mailbox archive: $out_tgz"
         rm -rf -- "$work_dir"
         return 1
@@ -956,20 +1023,22 @@ zb_synthesize_account_mailbox() {
         return $?
     fi
 
-    # Case 4: 3 or more archives -> unpack sequentially and recompress
+    # Case 4: 3 or more archives -> unpack sequentially on backup storage and recompress
+    local work_base="${out_tgz%/*}"
+    [[ -d "$work_base" && -w "$work_base" ]] || work_base="$ZB_RUN_DIR"
     local work_dir
-    work_dir="$(mktemp -d "$ZB_RUN_DIR/.synth_${email//[^A-Za-z0-9]/_}.XXXXXX")" || return 1
+    work_dir="$(mktemp -d "${work_base}/.synth_${email//[^A-Za-z0-9]/_}.XXXXXX")" || return 1
 
     local tgz_item
     for tgz_item in "${tgz_list[@]}"; do
-        if ! tar -xzf "$tgz_item" -C "$work_dir" 2>/dev/null; then
+        if ! zb_extract_mailbox_layer "$tgz_item" "$work_dir"; then
             zb_err "Corrupted archive while synthesizing mailbox for $email: $tgz_item"
             rm -rf -- "$work_dir"
             return 1
         fi
     done
 
-    if ! tar -czf "$out_tgz" -C "$work_dir" . 2>/dev/null; then
+    if ! zb_pack_mailbox_dir "$work_dir" "$out_tgz"; then
         zb_err "Failed to compress synthesized mailbox for $email"
         rm -rf -- "$work_dir"
         return 1
@@ -1163,6 +1232,7 @@ zb_ffi_prune_and_merge() {
         [[ -n "$incr_stamp" ]] || incr_stamp="$(date '+%d-%m-%Y')"
 
         local stage_dir="$job_root/.pending.merge_ffi.$$"
+        ZB_ACTIVE_MERGE_DIR="$stage_dir"
         rm -rf -- "$stage_dir"
         mkdir -p -m 700 -- "$stage_dir" || return 1
 
@@ -1180,6 +1250,7 @@ zb_ffi_prune_and_merge() {
         if ! zb_synthesize_mailboxes_parallel "$stage_dir" "$PARALLEL_JOBS" "$base_full" "$oldest_incr"; then
             zb_err "FFI mailbox merge failed"
             rm -rf -- "$stage_dir"
+            ZB_ACTIVE_MERGE_DIR=""
             return 1
         fi
 
@@ -1194,6 +1265,7 @@ zb_ffi_prune_and_merge() {
 
         # 4. Commit new base full and delete merged steps
         mv -- "$stage_dir" "$final_base_dir"
+        ZB_ACTIVE_MERGE_DIR=""
         rm -rf -- "$base_full" "$oldest_incr"
         zb_log "FFI merge committed: new base full is $final_leaf (checkpoint up to $(date -d "@$oldest_cp_to" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf '%s' "$oldest_cp_to"))."
 
@@ -1291,8 +1363,8 @@ zb_execute_synthetic_full_stage() {
         return 1
     fi
 
-    # 3. Pull interim delta from Zimbra for any mail changes since last step
-    local delta_stage="$job_root/.pending.delta.${snap_leaf}.$$"
+    # 3. Pull interim delta from Zimbra inside stage_dir so cleanup_job_run removes it on abort
+    local delta_stage="$stage_dir/.pending_delta.$$"
     rm -rf -- "$delta_stage"
     mkdir -p -m 700 -- "$delta_stage/accounts" "$delta_stage/mailboxes" || return 1
     cp -f -- "$stage_dir/accounts/active_accounts.txt" "$delta_stage/accounts/active_accounts.txt"
@@ -1615,8 +1687,30 @@ zb_prune_remote_storage() {
         done < <(printf '%s\n' "${tar_items[@]}" | zb_sort_backup_names_chronologically)
 
         local total_tars="${#sorted_tars[@]}"
-        if (( total_tars > keep )); then
-            local remove_cnt=$((total_tars - keep))
+        local remove_cnt=0
+        if [[ "$btype" == "incremental" || "$btype" == "synthetic_full" || "$btype" == "forever_incremental" ]]; then
+            # Chain-safe remote pruning: group by base full-*.tar so incremental .tar files
+            # are never orphaned by deleting their base full archive independently.
+            local -a full_indices=()
+            local idx_t=0
+            while (( idx_t < total_tars )); do
+                if [[ "${sorted_tars[$idx_t]}" == full-*.tar || "${sorted_tars[$idx_t]}" == backup-full-*.tar ]]; then
+                    full_indices+=("$idx_t")
+                fi
+                idx_t=$((idx_t + 1))
+            done
+            local full_cnt="${#full_indices[@]}"
+            if (( full_cnt > keep )); then
+                local keep_start_pos=$((full_cnt - keep))
+                remove_cnt="${full_indices[$keep_start_pos]}"
+            fi
+        else
+            if (( total_tars > keep )); then
+                remove_cnt=$((total_tars - keep))
+            fi
+        fi
+
+        if (( remove_cnt > 0 )); then
             local i=0
             while (( i < remove_cnt )); do
                 local victim_tar="${sorted_tars[$i]}"
@@ -1628,7 +1722,7 @@ zb_prune_remote_storage() {
                     curl "${curl_base[@]}" -Q "DELE ${target_dir}${victim_tar}" "${base_url}/" >/dev/null 2>&1 || true
                     curl "${curl_base[@]}" -Q "DELE ${target_dir}${victim_stem}.manifest" "${base_url}/" >/dev/null 2>&1 || true
                 fi
-                zb_log "[FTP] Pruned expired remote archive: ${victim_tar} (retained ${keep} remote archives)"
+                zb_log "[FTP] Pruned expired remote archive: ${victim_tar} (retained ${keep} remote)"
                 i=$((i + 1))
             done
         fi
@@ -1680,6 +1774,11 @@ Reason     : Another backup or restore process is holding operation.lock"
         if [[ -n "${stage_dir:-}" && -d "$stage_dir" && ! -L "$stage_dir" ]]; then
             zb_log "Cleaning up incomplete staging directory: $stage_dir"
             rm -rf -- "$stage_dir"
+        fi
+        if [[ -n "${ZB_ACTIVE_MERGE_DIR:-}" && -d "$ZB_ACTIVE_MERGE_DIR" && ! -L "$ZB_ACTIVE_MERGE_DIR" ]]; then
+            zb_log "Cleaning up incomplete merge directory: $ZB_ACTIVE_MERGE_DIR"
+            rm -rf -- "$ZB_ACTIVE_MERGE_DIR"
+            ZB_ACTIVE_MERGE_DIR=""
         fi
         zb_close_run_log
         return "$rc"
@@ -1738,10 +1837,14 @@ Log File   : ${ZB_CURRENT_LOG}"
         backup_id="full/${snap_leaf}"
         stage_dir="$job_root/.pending.${snap_leaf}.$$"
     else
+        if [[ "$PRUNE_TIMING" == "before" && "$BACKUP_TYPE" == "forever_incremental" ]]; then
+            # FFI merge renumbers remaining chain steps, so it must run BEFORE planning seq/parent_id
+            zb_prune_job_storage "$job_root" "$BACKUP_TYPE" "$KEEP_COUNT" "before" "$JOB_ID"
+        fi
         zb_plan_incremental_step "$job_root" "$force_full" "$stamp" "$JOB_ID" "$force_synth_full"
         step_type="$ZB_PLAN_STEP_TYPE"
-        if [[ "$PRUNE_TIMING" == "before" ]]; then
-            if [[ "$BACKUP_TYPE" == "forever_incremental" || "$step_type" == "full" || "$step_type" == "synth_full" ]]; then
+        if [[ "$PRUNE_TIMING" == "before" && "$BACKUP_TYPE" != "forever_incremental" ]]; then
+            if [[ "$step_type" == "full" || "$step_type" == "synth_full" ]]; then
                 zb_prune_job_storage "$job_root" "$BACKUP_TYPE" "$KEEP_COUNT" "before" "$JOB_ID"
             fi
         fi
@@ -1789,11 +1892,18 @@ Log File   : ${ZB_CURRENT_LOG}"
         fi
     fi
 
+    local display_mode="${step_type^^}"
+    if [[ "$step_type" == "synth_full" ]]; then
+        display_mode="SYNTHETIC FULL"
+    elif [[ "$BACKUP_TYPE" == "forever_incremental" ]]; then
+        display_mode="FFI (${step_type^^})"
+    fi
+
     if [[ -n "$fail_reason" ]]; then
-        zb_log "ERROR: Backup Job '$JOB_ID' (${step_type^^}) failed: $fail_reason"
-        zb_notify "error" "Job '${JOB_NAME:-$JOB_ID}' (${step_type^^}) FAILED" \
+        zb_log "ERROR: Backup Job '$JOB_ID' (${display_mode}) failed: $fail_reason"
+        zb_notify "error" "Job '${JOB_NAME:-$JOB_ID}' (${display_mode}) FAILED" \
 "Job Name   : ${JOB_NAME:-$JOB_ID}
-Backup Mode: ${step_type^^}
+Backup Mode: ${display_mode}
 Status     : FAILED
 Reason     : ${fail_reason}
 Log File   : ${ZB_CURRENT_LOG}"
@@ -1830,13 +1940,6 @@ Log File   : ${ZB_CURRENT_LOG}"
             ftp_line="Remote Storage : FAILED [${FTP_PROTOCOL^^} ${FTP_HOST}:${FTP_PORT} | Error: ${safe_err}]"
             notify_tag="warn"
         fi
-    fi
-
-    local display_mode="${step_type^^}"
-    if [[ "$step_type" == "synth_full" ]]; then
-        display_mode="SYNTHETIC FULL"
-    elif [[ "$BACKUP_TYPE" == "forever_incremental" ]]; then
-        display_mode="FFI (${step_type^^})"
     fi
 
     zb_log "============================================================"

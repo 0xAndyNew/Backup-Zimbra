@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.18
+Version:        0.3.19
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -125,6 +125,14 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.19-1
+- Add curl -k SOAP 1.1 AuthRequest fallback using zmlocalconfig credentials when local Zimbra SSL cert fails Java PKIX validation
+- Fix zmprov -l -f batch LDAP parser to strip real Zimbra 'prov> ' prompt prefixes (cuts 351-account LDAP export from 36m to <5s)
+- Fix modern Zimbra signature detection (zimbraPrefDefaultSignatureId, zimbraPrefForwardReplySignatureId) and DelegateAuthRequest zmsoap fallback
+- Move Synthetic Full & FFI archive merge temp dirs onto backup storage instead of /var ($ZB_RUN_DIR) to prevent OS disk exhaustion
+- Fix FFI PRUNE_TIMING=before step sequencing, remote FTP/SFTP chain-safe pruning, worker stderr log race condition, and fail-fast diagnostics
+- Separate --force-full (fresh active Full) from --synthetic-full on Synthetic Full jobs and pass -t 0 to zmmailbox export fallback
+
 * Tue Nov 17 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.18-1
 - Add GitHub Releases version check and verified self-update (TUI Option 8 and CLI 'update [--check] [--yes]')
 - Keep root supervisor for TUI hand-off (exit 42), hold operation.lock during upgrade, and verify SHA-256 + package identity
