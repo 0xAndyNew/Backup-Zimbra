@@ -673,21 +673,22 @@ zb_export_metadata_stage() {
     total_acc="$(wc -l < "$stage_dir/accounts/active_accounts.txt" | awk '{print $1}')"
     zb_log "Exporting LDAP metadata, password hashes, signatures, and Sieve filters for $total_acc account(s)..."
 
-    local valid_acc_tmp
+    local valid_acc_tmp sig_accs_tmp
     valid_acc_tmp="$(mktemp "$ZB_RUN_DIR/.valid_accs.XXXXXX")" || return 1
+    sig_accs_tmp="$(mktemp "$ZB_RUN_DIR/.sig_accs.XXXXXX")" || { rm -f -- "$valid_acc_tmp"; return 1; }
 
     # High-performance batch export via zmprov -l -f
     # Launches 1 single JVM command for all accounts instead of spawning 140+ separate JVM processes
     local batch_file batch_out batch_ok=0
-    batch_file="$(mktemp "$ZB_RUN_DIR/.zmprov_ga_batch.XXXXXX")" || return 1
-    batch_out="$(mktemp "$ZB_RUN_DIR/.zmprov_ga_out.XXXXXX")" || { rm -f -- "$batch_file"; return 1; }
+    batch_file="$(mktemp "$ZB_RUN_DIR/.zmprov_ga_batch.XXXXXX")" || { rm -f -- "$valid_acc_tmp" "$sig_accs_tmp"; return 1; }
+    batch_out="$(mktemp "$ZB_RUN_DIR/.zmprov_ga_out.XXXXXX")" || { rm -f -- "$valid_acc_tmp" "$sig_accs_tmp" "$batch_file"; return 1; }
 
     awk '{ print "ga " $1 }' "$stage_dir/accounts/active_accounts.txt" > "$batch_file"
 
-    zmprov -l -f "$batch_file" > "$batch_out" 2>/dev/null || true
+    zmprov -l -f "$batch_file" </dev/null > "$batch_out" 2>/dev/null || true
     if [[ -s "$batch_out" ]]; then
         local split_accs_tmp
-        split_accs_tmp="$(mktemp "$ZB_RUN_DIR/.split_accs.XXXXXX")" || return 1
+        split_accs_tmp="$(mktemp "$ZB_RUN_DIR/.split_accs.XXXXXX")" || { rm -f -- "$valid_acc_tmp" "$sig_accs_tmp" "$batch_file" "$batch_out"; return 1; }
         awk -v out_dir="$stage_dir/accounts" -v acc_list="$split_accs_tmp" '
             {
                 line = $0
@@ -723,8 +724,9 @@ zb_export_metadata_stage() {
                 if ! zb_extract_account_artifacts "$ldif_path" "$stage_dir" "$email"; then
                     zb_warn "Warning extracting artifacts for account: $email"
                 fi
-                if grep -qiE 'zimbraSignatureId|zimbraPrefDefaultSignatureId|zimbraPrefForwardReplySignatureId|zimbraPrefMailSignature' "$ldif_path"; then
-                    zb_export_account_signatures "$email" "$stage_dir/signatures/${email}.sigs" || true
+                # Anchor with ':' so COS defaults like zimbraPrefMailSignatureStyle do not falsely match
+                if grep -qiE '^(zimbraSignatureId|zimbraPrefDefaultSignatureId|zimbraPrefForwardReplySignatureId|zimbraPrefMailSignature|zimbraPrefMailSignatureHTML):' "$ldif_path"; then
+                    printf '%s\n' "$email" >> "$sig_accs_tmp"
                 fi
                 printf '%s\n' "$email" >> "$valid_acc_tmp"
                 exported_count=$((exported_count + 1))
@@ -740,7 +742,7 @@ zb_export_metadata_stage() {
             [[ -n "$email" ]] || continue
             idx=$((idx + 1))
             local ldif_path="$stage_dir/accounts/${email}.ldif"
-            if ! zmprov -l ga "$email" > "$ldif_path" 2>/dev/null || [[ ! -s "$ldif_path" ]]; then
+            if ! zmprov -l ga "$email" </dev/null > "$ldif_path" 2>/dev/null || [[ ! -s "$ldif_path" ]]; then
                 zb_warn "Skipping non-account address or inaccessible mailbox: $email"
                 rm -f -- "$ldif_path"
                 continue
@@ -748,13 +750,21 @@ zb_export_metadata_stage() {
             if ! zb_extract_account_artifacts "$ldif_path" "$stage_dir" "$email"; then
                 zb_warn "Warning extracting artifacts for account: $email"
             fi
-            if grep -qiE 'zimbraSignatureId|zimbraPrefDefaultSignatureId|zimbraPrefForwardReplySignatureId|zimbraPrefMailSignature' "$ldif_path"; then
-                zb_export_account_signatures "$email" "$stage_dir/signatures/${email}.sigs" || true
+            if grep -qiE '^(zimbraSignatureId|zimbraPrefDefaultSignatureId|zimbraPrefForwardReplySignatureId|zimbraPrefMailSignature|zimbraPrefMailSignatureHTML):' "$ldif_path"; then
+                printf '%s\n' "$email" >> "$sig_accs_tmp"
             fi
             printf '%s\n' "$email" >> "$valid_acc_tmp"
             exported_count=$((exported_count + 1))
         done 3< "$stage_dir/accounts/active_accounts.txt"
     fi
+
+    if [[ -s "$sig_accs_tmp" ]]; then
+        local sig_cnt=0
+        sig_cnt="$(wc -l < "$sig_accs_tmp" | awk '{print $1}')"
+        zb_log "Exporting email signatures for ${sig_cnt} account(s)..."
+        zb_export_signatures_batch "$sig_accs_tmp" "$stage_dir/signatures" || true
+    fi
+    rm -f -- "$sig_accs_tmp"
 
     if (( total_acc > 0 && exported_count == 0 )); then
         rm -f -- "$valid_acc_tmp"
@@ -762,6 +772,7 @@ zb_export_metadata_stage() {
         return 1
     fi
 
+    zb_log "Exported LDAP metadata for ${exported_count}/${total_acc} account(s)."
     mv -f -- "$valid_acc_tmp" "$stage_dir/accounts/active_accounts.txt"
 
     return 0

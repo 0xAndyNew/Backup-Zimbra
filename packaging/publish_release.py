@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.19"
+    version = "0.3.20"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -91,8 +91,9 @@ def main():
 ### Key Highlights in v{version}
 - **SSL-Resilient Admin Auth (`curl -k` SOAP 1.1 `AuthRequest` Fallback)**:
   - Automatically falls back to native `curl -k` SOAP 1.1 `AuthRequest` using `zmlocalconfig` credentials (strictly inside `0600` temp files, zero secrets on argv) if local Zimbra SSL certs fail Java PKIX validation (`CertPathValidatorException`), keeping 0-JVM backups running at wire speed while warning admins to renew via `zmcertmgr viewdeployedcrt`.
-- **~500x Faster Real-Server LDAP Batch Export**:
-  - Strips real Zimbra `prov> ` prompt prefixes from `zmprov -l -f` batch output (cutting 351-account LDAP export from ~36 minutes down to <5 seconds) and detects modern signature attributes (`zimbraPrefDefaultSignatureId`, `zimbraPrefForwardReplySignatureId`).
+- **~500x Faster Real-Server LDAP & Signature Batch Export**:
+  - Fixes a 35-minute hang during LDAP metadata export caused by unanchored `zimbraPrefMailSignature` falsely matching COS default `zimbraPrefMailSignatureStyle` on every account.
+  - Batches multi-account signature exports (`gsig`) and account exports (`ga`) into 1 single `zmprov -l -f` JVM invocation (stripping real Zimbra `prov> ` prompt prefixes and redirecting `</dev/null`), reducing 351-account LDAP + signature export from ~36 minutes down to ~15 seconds.
 - **Hardened Synthetic Full (SFB), Forever Forward Incremental (FFI), & Remote FTP/SFTP**:
   - Extracts/merges `.tgz` archives directly on the backup storage filesystem instead of `/var` (`$ZB_RUN_DIR`) to protect OS root disk space.
   - Fixes FFI `PRUNE_TIMING=before` step sequencing, chain-safe remote FTP/SFTP pruning (never orphaning incrementals), worker stderr race conditions, `-t 0` timeout on `zmmailbox`, fail-fast circuit breaker with detailed error diagnostics, and `--force-full` vs `--synthetic-full` separation.

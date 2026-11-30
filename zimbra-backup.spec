@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.19
+Version:        0.3.20
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -125,6 +125,11 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.20-1
+- Fix 35-minute hang during LDAP metadata export caused by unanchored zimbraPrefMailSignature matching COS default zimbraPrefMailSignatureStyle on every account
+- Batch multi-account signature exports into 1 single zmprov -l -f JVM call instead of spawning 1 JVM per user
+- Redirect </dev/null on zmprov -l -f and zmprov -l gsig calls and log explicit LDAP/signature export progress
+
 * Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.19-1
 - Add curl -k SOAP 1.1 AuthRequest fallback using zmlocalconfig credentials when local Zimbra SSL cert fails Java PKIX validation
 - Fix zmprov -l -f batch LDAP parser to strip real Zimbra 'prov> ' prompt prefixes (cuts 351-account LDAP export from 36m to <5s)
