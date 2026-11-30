@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end automated test suite for zimbra-backup v0.3.27
+# End-to-end automated test suite for zimbra-backup v0.3.28
 # Uses mock Zimbra CLI + REST + crontab + mountpoint binaries — safe to run on Windows Git Bash or Linux without root.
 
 set -Eeuo pipefail
@@ -442,6 +442,7 @@ fi
 # FTP / SFTP endpoint
 if [[ "$effective_url" == ftp://* || "$effective_url" == sftp://* ]]; then
     grep -q 'user = "' "$cfg_file" || { echo "Missing user credentials in FTP curl config" >&2; exit 4; }
+    [[ "${MOCK_FTP_BAD_CREDS:-0}" == "1" ]] && { echo "Login denied" >&2; exit 67; }
     if ((${#quote_cmds[@]} > 0)); then
         for qc in "${quote_cmds[@]}"; do
             printf 'FTP_QUOTE: %s\n' "$qc" >> "$MOCK_LOG"
@@ -452,11 +453,27 @@ if [[ "$effective_url" == ftp://* || "$effective_url" == sftp://* ]]; then
             printf '%s\n' "$MOCK_FTP_LIST_DATA"
         elif [[ -n "${MOCK_FTP_LIST_FILE:-}" && -f "$MOCK_FTP_LIST_FILE" ]]; then
             cat "$MOCK_FTP_LIST_FILE"
+        elif [[ -n "${MOCK_FTP_ROOT:-}" ]]; then
+            ftp_rel="${effective_url#*://}"
+            ftp_rel="${ftp_rel#*/}"
+            ftp_rel="${ftp_rel#/}"
+            ftp_rel="${ftp_rel%/}"
+            ftp_local="$MOCK_FTP_ROOT${ftp_rel:+/${ftp_rel}}"
+            [[ -d "$ftp_local" ]] || exit 9
+            ls -1 -- "$ftp_local"
         fi
         exit 0
     fi
     if [[ "$upload_file" == "-" ]]; then
         cat >/dev/null
+    elif [[ -n "${MOCK_FTP_ROOT:-}" && -n "${out_file:-}" && "$out_file" != "/dev/null" ]]; then
+        ftp_rel="${effective_url#*://}"
+        ftp_rel="${ftp_rel#*/}"
+        ftp_rel="${ftp_rel#/}"
+        ftp_local="$MOCK_FTP_ROOT/${ftp_rel}"
+        [[ -f "$ftp_local" ]] || exit 22
+        cp -f -- "$ftp_local" "$out_file"
+        exit 0
     fi
     [[ -n "$out_file" && "$out_file" != "/dev/null" ]] && printf '200' > "$out_file"
     [[ -n "$write_fmt" ]] && printf '200'
@@ -544,7 +561,7 @@ export ZB_FORCE_REST_PORT=8443
 
 ZB_CMD="$REPO_ROOT/bin/zimbra-backup"
 ver_out="$("$ZB_CMD" --version)"
-assert_contains "$ver_out" "zimbra-backup 0.3.27" "Phiên bản CLI hiển thị đúng zimbra-backup 0.3.27"
+assert_contains "$ver_out" "zimbra-backup 0.3.28" "Phiên bản CLI hiển thị đúng zimbra-backup 0.3.28"
 
 printf '\n=== 2. Kiểm tra khởi tạo (init) & Chặn đường dẫn chưa mount / symlink ===\n'
 status_before_init="$("$ZB_CMD" status)"
@@ -1688,13 +1705,13 @@ assert_contains "$cat_ffi" "ffi-incr(#" "Catalog hiển thị đúng nhãn ffi-i
 cat_sfb="$("$ZB_CMD" backup list --job job-sfb)"
 assert_contains "$cat_sfb" "synth-full" "Catalog hiển thị đúng nhãn synth-full cho SFB"
 
-printf '\n=== 20. Kiểm tra Check & Auto-Update phiên bản (v0.3.27) ===\n'
+printf '\n=== 20. Kiểm tra Check & Auto-Update phiên bản (v0.3.28) ===\n'
 
 mkdir -p "$MOCK_DATA/update"
 export MOCK_RPM_VER_FILE="$TEST_TMP/mock_rpm_ver.txt"
 export MOCK_DEB_VER_FILE="$TEST_TMP/mock_deb_ver.txt"
-printf '0.3.27-1\n' > "$MOCK_RPM_VER_FILE"
-printf '0.3.27-1\n' > "$MOCK_DEB_VER_FILE"
+printf '0.3.28-1\n' > "$MOCK_RPM_VER_FILE"
+printf '0.3.28-1\n' > "$MOCK_DEB_VER_FILE"
 
 cat > "$MOCK_BIN/rpm" <<'EOF'
 #!/usr/bin/env bash
@@ -1772,39 +1789,39 @@ chmod +x "$MOCK_BIN/dpkg"
 ) && pass "zb_version_compare xử lý chuẩn VERSION-RELEASE (bao gồm 0.3.17-2 < 0.3.17-10 và hậu tố .el7)" \
   || fail "zb_version_compare trả kết quả sai"
 
-# Tạo fixture gói giả cho v0.3.27 và v0.3.28 + SHA256SUMS + JSON API
-printf 'mock-rpm-0.3.28-1-payload\n' > "$MOCK_DATA/update/zimbra-backup-0.3.28-1.noarch.rpm"
-printf 'mock-deb-0.3.28-1-payload\n' > "$MOCK_DATA/update/zimbra-backup_0.3.28-1_all.deb"
-rpm19_sha="$(sha256sum "$MOCK_DATA/update/zimbra-backup-0.3.28-1.noarch.rpm" | awk '{print $1}')"
-deb19_sha="$(sha256sum "$MOCK_DATA/update/zimbra-backup_0.3.28-1_all.deb" | awk '{print $1}')"
+# Tạo fixture gói giả cho v0.3.28 và v0.3.29 + SHA256SUMS + JSON API
+printf 'mock-rpm-0.3.29-1-payload\n' > "$MOCK_DATA/update/zimbra-backup-0.3.29-1.noarch.rpm"
+printf 'mock-deb-0.3.29-1-payload\n' > "$MOCK_DATA/update/zimbra-backup_0.3.29-1_all.deb"
+rpm19_sha="$(sha256sum "$MOCK_DATA/update/zimbra-backup-0.3.29-1.noarch.rpm" | awk '{print $1}')"
+deb19_sha="$(sha256sum "$MOCK_DATA/update/zimbra-backup_0.3.29-1_all.deb" | awk '{print $1}')"
 
 cat > "$MOCK_DATA/update/SHA256SUMS" <<EOF
-${rpm19_sha}  zimbra-backup-0.3.28-1.noarch.rpm
-${deb19_sha}  zimbra-backup_0.3.28-1_all.deb
+${rpm19_sha}  zimbra-backup-0.3.29-1.noarch.rpm
+${deb19_sha}  zimbra-backup_0.3.29-1_all.deb
 EOF
 
 cat > "$MOCK_DATA/update/latest.json" <<EOF
 {
-  "tag_name": "v0.3.28",
-  "html_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.28",
+  "tag_name": "v0.3.29",
+  "html_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.29",
   "published_at": "2026-12-01T10:00:00Z",
-  "body": "### Package Checksums (SHA-256)\n- \`zimbra-backup-0.3.28-1.noarch.rpm\`: \`${rpm19_sha}\`\n- \`zimbra-backup_0.3.28-1_all.deb\`: \`${deb19_sha}\`",
+  "body": "### Package Checksums (SHA-256)\n- \`zimbra-backup-0.3.29-1.noarch.rpm\`: \`${rpm19_sha}\`\n- \`zimbra-backup_0.3.29-1_all.deb\`: \`${deb19_sha}\`",
   "assets": [
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.28/zimbra-backup-0.3.28-1.noarch.rpm"},
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.28/zimbra-backup_0.3.28-1_all.deb"},
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.28/SHA256SUMS"}
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.29/zimbra-backup-0.3.29-1.noarch.rpm"},
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.29/zimbra-backup_0.3.29-1_all.deb"},
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.29/SHA256SUMS"}
   ]
 }
 EOF
 
 cat > "$MOCK_DATA/update/latest_same.json" <<'EOF'
 {
-  "tag_name": "v0.3.27",
-  "html_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.27",
+  "tag_name": "v0.3.28",
+  "html_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.28",
   "published_at": "2026-11-30T10:00:00Z",
   "assets": [
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.27/zimbra-backup-0.3.27-1.noarch.rpm"},
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.27/zimbra-backup_0.3.27-1_all.deb"}
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.28/zimbra-backup-0.3.28-1.noarch.rpm"},
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.28/zimbra-backup_0.3.28-1_all.deb"}
   ]
 }
 EOF
@@ -1819,7 +1836,7 @@ same_rc=0
 same_out="$(MOCK_GH_JSON="$MOCK_DATA/update/latest_same.json" "$ZB_CMD" update --check)" || same_rc=$?
 (( same_rc == 0 )) && pass "update --check trả về mã 0 khi đã ở bản mới nhất" \
     || fail "update --check phải trả về 0 khi mới nhất (thực tế: $same_rc)"
-assert_contains "$same_out" "latest version (0.3.27-1)" "update --check báo đúng đã ở bản mới nhất"
+assert_contains "$same_out" "latest version (0.3.28-1)" "update --check báo đúng đã ở bản mới nhất"
 assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "update --check không cài đặt khi đã mới nhất"
 
 # 20c. --check khi có bản mới (exit 10, không cài)
@@ -1828,7 +1845,7 @@ avail_rc=0
 avail_out="$("$ZB_CMD" update --check)" || avail_rc=$?
 (( avail_rc == 10 )) && pass "update --check trả về mã 10 khi có bản mới hơn" \
     || fail "update --check phải trả về 10 khi có bản mới (thực tế: $avail_rc)"
-assert_contains "$avail_out" "Update available: 0.3.27-1 -> 0.3.28-1" "update --check hiển thị rõ phiên bản cũ -> mới"
+assert_contains "$avail_out" "Update available: 0.3.28-1 -> 0.3.29-1" "update --check hiển thị rõ phiên bản cũ -> mới"
 assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "update --check tuyệt đối không tự cài gói"
 
 # 20d. Không có TTY và không truyền --yes -> từ chối tự cài (exit 10)
@@ -1853,14 +1870,14 @@ assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Mặc định Enter khô
 : > "$MOCK_LOG"
 yes_out="$(ZB_TEST_INTERACTIVE_PIPE=1 "$ZB_CMD" update <<< "y")"
 assert_contains "$yes_out" "Verified SHA-256 checksum ($rpm19_sha)" "Xác minh đúng SHA-256 trước khi cài"
-assert_contains "$yes_out" "Successfully updated zimbra-backup: 0.3.27-1 -> 0.3.28-1" "Báo cập nhật thành công phiên bản mới"
+assert_contains "$yes_out" "Successfully updated zimbra-backup: 0.3.28-1 -> 0.3.29-1" "Báo cập nhật thành công phiên bản mới"
 assert_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Chạy rpm -Uvh khi người dùng xác nhận Yes"
-[[ "$(cat "$MOCK_RPM_VER_FILE")" == "0.3.28-1" ]] \
-    && pass "Phiên bản RPM sau nâng cấp đạt 0.3.28-1" \
+[[ "$(cat "$MOCK_RPM_VER_FILE")" == "0.3.29-1" ]] \
+    && pass "Phiên bản RPM sau nâng cấp đạt 0.3.29-1" \
     || fail "Phiên bản RPM sau nâng cấp không khớp"
 
 # 20g. Checksum sai -> từ chối cài gói
-printf '0.3.27-1\n' > "$MOCK_RPM_VER_FILE"
+printf '0.3.28-1\n' > "$MOCK_RPM_VER_FILE"
 : > "$MOCK_LOG"
 bad_sha_rc=0
 bad_sha_out="$(MOCK_GH_BAD_SHA=1 "$ZB_CMD" update --yes 2>&1)" || bad_sha_rc=$?
@@ -1872,12 +1889,12 @@ assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Không chạy rpm -Uvh k
 # 20h. Fallback khi GitHub API lỗi (rate-limit) -> dùng redirect /releases/latest + SHA256SUMS
 : > "$MOCK_LOG"
 fb_out="$(MOCK_GH_API_FAIL=1 "$ZB_CMD" update --yes)"
-assert_contains "$fb_out" "Successfully updated zimbra-backup: 0.3.27-1 -> 0.3.28-1" \
+assert_contains "$fb_out" "Successfully updated zimbra-backup: 0.3.28-1 -> 0.3.29-1" \
     "Fallback redirect + SHA256SUMS hoạt động bình thường khi GitHub API lỗi"
 assert_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Fallback cài đặt thành công gói RPM"
 
 # 20i. Fallback đọc SHA-256 từ release body khi thiếu file SHA256SUMS (release cũ)
-printf '0.3.27-1\n' > "$MOCK_RPM_VER_FILE"
+printf '0.3.28-1\n' > "$MOCK_RPM_VER_FILE"
 : > "$MOCK_LOG"
 body_fb_out="$(MOCK_GH_NO_SUMS=1 "$ZB_CMD" update --yes)"
 assert_contains "$body_fb_out" "Verified SHA-256 checksum ($rpm19_sha)" \
@@ -1887,7 +1904,7 @@ assert_contains "$body_fb_out" "Verified SHA-256 checksum ($rpm19_sha)" \
 : > "$MOCK_LOG"
 deb_out="$(ZB_UPDATE_FORMAT=deb "$ZB_CMD" update --yes)"
 assert_contains "$deb_out" "Installing DEB package with dpkg -i" "Cài bản DEB bằng dpkg -i (không dùng apt update)"
-assert_contains "$deb_out" "Successfully updated zimbra-backup: 0.3.27-1 -> 0.3.28-1" "Cập nhật DEB thành công lên 0.3.28-1"
+assert_contains "$deb_out" "Successfully updated zimbra-backup: 0.3.28-1 -> 0.3.29-1" "Cập nhật DEB thành công lên 0.3.29-1"
 assert_contains "$(cat "$MOCK_LOG")" "DEB_UPGRADE" "Mock dpkg -i được gọi với gói .deb"
 
 # 20k. Chế độ mã nguồn (source checkout) -> từ chối tự cài gói và hướng dẫn git pull
@@ -1907,8 +1924,8 @@ if (( EUID != 0 )); then
     assert_contains "$nonroot_out" "requires root privileges" "Thông báo rõ yêu cầu quyền root"
 fi
 
-# 20m. Kiểm tra Menu TUI mục 8 (Yes với root supervisor -> exit 42; không supervisor -> hướng dẫn; No -> hủy)
-printf '0.3.27-1\n' > "$MOCK_RPM_VER_FILE"
+# 20m. Kiểm tra Menu TUI mục 9 (Yes với root supervisor -> exit 42; không supervisor -> hướng dẫn; No -> hủy)
+printf '0.3.28-1\n' > "$MOCK_RPM_VER_FILE"
 tui_sup_rc=0
 tui_sup_out="$(
     export ZB_LIB_DIR="$REPO_ROOT/lib"
@@ -1921,10 +1938,10 @@ tui_sup_out="$(
     . "$REPO_ROOT/lib/restore.sh"
     . "$REPO_ROOT/lib/tui.sh"
     . "$REPO_ROOT/lib/update.sh"
-    zb_tui_main <<< $'8\ny\n'
+    zb_tui_main <<< $'9\ny\n'
 )" || tui_sup_rc=$?
-(( tui_sup_rc == 42 )) && pass "TUI mục 8 chọn Yes dưới root supervisor thoát với mã 42 để root cài đặt" \
-    || fail "TUI mục 8 với ZB_ROOT_SUPERVISOR=1 phải thoát mã 42 (thực tế: $tui_sup_rc)"
+(( tui_sup_rc == 42 )) && pass "TUI mục 9 chọn Yes dưới root supervisor thoát với mã 42 để root cài đặt" \
+    || fail "TUI mục 9 với ZB_ROOT_SUPERVISOR=1 phải thoát mã 42 (thực tế: $tui_sup_rc)"
 
 tui_nosup_out="$(
     export ZB_LIB_DIR="$REPO_ROOT/lib"
@@ -1937,10 +1954,10 @@ tui_nosup_out="$(
     . "$REPO_ROOT/lib/restore.sh"
     . "$REPO_ROOT/lib/tui.sh"
     . "$REPO_ROOT/lib/update.sh"
-    zb_tui_main <<< $'8\ny\n0\n' 2>&1
+    zb_tui_main <<< $'9\ny\n0\n' 2>&1
 )"
 assert_contains "$tui_nosup_out" "requires root privileges" \
-    "TUI mục 8 khi không có root supervisor hướng dẫn chạy 'zimbra-backup update' bằng root"
+    "TUI mục 9 khi không có root supervisor hướng dẫn chạy 'zimbra-backup update' bằng root"
 
 tui_no_out="$(
     export ZB_LIB_DIR="$REPO_ROOT/lib"
@@ -1953,10 +1970,10 @@ tui_no_out="$(
     . "$REPO_ROOT/lib/restore.sh"
     . "$REPO_ROOT/lib/tui.sh"
     . "$REPO_ROOT/lib/update.sh"
-    zb_tui_main <<< $'8\nn\n0\n' 2>&1
+    zb_tui_main <<< $'9\nn\n0\n' 2>&1
 )"
 assert_contains "$tui_no_out" "Update cancelled." \
-    "TUI mục 8 chọn No hủy cập nhật và quay lại Main Menu an toàn"
+    "TUI mục 9 chọn No hủy cập nhật và quay lại Main Menu an toàn"
 
 # 20n. Kiểm tra chặn Update khi operation.lock đang bận (backup/restore đang chạy)
 : > "$STATE_DIR/operation.lock"
@@ -1981,14 +1998,14 @@ assert_contains "$lock_out" "is locked" "Thông báo rõ xung đột operation.l
 assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Không cài gói khi operation.lock đang bị giữ"
 
 # 20o. Kiểm tra đồng bộ VERSION & RELEASE trên các file cấu hình đóng gói và không dùng gawk-only trong awk
-grep -q '^version: 0\.3\.27$' "$REPO_ROOT/nfpm.yaml" \
+grep -q '^version: 0\.3\.28$' "$REPO_ROOT/nfpm.yaml" \
     && grep -q '^release: 1$' "$REPO_ROOT/nfpm.yaml" \
-    && grep -q '^Version:.*0\.3\.27' "$REPO_ROOT/zimbra-backup.spec" \
+    && grep -q '^Version:.*0\.3\.28' "$REPO_ROOT/zimbra-backup.spec" \
     && grep -q '^Release:.*1%{?dist}' "$REPO_ROOT/zimbra-backup.spec" \
-    && grep -q '^VERSION = "0\.3\.27"$' "$REPO_ROOT/packaging/build_rpm.py" \
-    && grep -q '^VERSION = "0\.3\.27"$' "$REPO_ROOT/packaging/build_deb.py" \
+    && grep -q '^VERSION = "0\.3\.28"$' "$REPO_ROOT/packaging/build_rpm.py" \
+    && grep -q '^VERSION = "0\.3\.28"$' "$REPO_ROOT/packaging/build_deb.py" \
     && grep -q 'mawk | gawk' "$REPO_ROOT/packaging/build_deb.py" \
-    && pass "Đồng bộ VERSION=0.3.27 / RELEASE=1 và Depends: mawk | gawk (Ubuntu zero-apt) trên toàn bộ cấu hình đóng gói" \
+    && pass "Đồng bộ VERSION=0.3.28 / RELEASE=1 và Depends: mawk | gawk (Ubuntu zero-apt) trên toàn bộ cấu hình đóng gói" \
     || fail "Cấu hình phiên bản hoặc phụ thuộc Ubuntu DEB chưa đồng bộ"
 
 printf '\n=== 21. Kiểm tra hồi quy lỗi thực chiến (PKIX SSL fallback, prov> batch LDAP, chữ ký DefaultSignatureId, FFI before, FTP chain prune, fail-fast) ===\n'
@@ -2707,7 +2724,7 @@ mkdir -p "$EMPTY_SHA_SNAP/accounts"
 printf 'user1@example.com\n' > "$EMPTY_SHA_SNAP/accounts/active_accounts.txt"
 cat > "$EMPTY_SHA_SNAP/manifest" <<'EOF'
 format=zb-backup-v2
-version=0.3.27
+version=0.3.28
 backup_id=full/empty-sha
 job_id=test
 backup_type=full
@@ -2777,6 +2794,224 @@ done
     || fail "Phát hiện ký tự ngoài bảng mã ASCII 7-bit trong: $non_ascii_hit"
 [[ -z "$crlf_hit" ]] && pass "Toàn bộ 16 file đóng gói RPM đều giữ chuẩn xuống dòng LF (\\n)" \
     || fail "Phát hiện ký tự CRLF (\\r\\n) trong: $crlf_hit"
+
+# 22m. TUI Menu 4 (Restore from Disk): direct directory picker -> Full or Specific Account(s) (incl. range)
+DISK_STAGE="$TEST_TMP/disk_direct_restore"
+mkdir -p "$DISK_STAGE/full-30-11-2026"/{domains,accounts,passwords,mailboxes}
+printf 'example.com\n' > "$DISK_STAGE/full-30-11-2026/domains/domains.txt"
+printf 'admin@example.com\nuser1@example.com\nuser2@example.com\n' > "$DISK_STAGE/full-30-11-2026/accounts/active_accounts.txt"
+cp -- "$MOCK_DATA/normal_mail.tgz" "$DISK_STAGE/full-30-11-2026/mailboxes/admin@example.com.tgz"
+cp -- "$MOCK_DATA/normal_mail.tgz" "$DISK_STAGE/full-30-11-2026/mailboxes/user1@example.com.tgz"
+cp -- "$MOCK_DATA/normal_mail.tgz" "$DISK_STAGE/full-30-11-2026/mailboxes/user2@example.com.tgz"
+(
+    export ZB_LIB_DIR="$REPO_ROOT/lib"
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/backup.sh"
+    zb_write_manifest "$DISK_STAGE/full-30-11-2026" "full/full-30-11-2026" "diskjob" "full" "standalone" "0" "none" "0" "1796029000"
+)
+
+# Check Main Menu shows both Menu 4 (Restore from Disk) and Menu 5 (Restore from FTP / SFTP) and Menu 4 has no old submenu
+tui_disk_acct_out="$(
+    export ZB_LIB_DIR="$REPO_ROOT/lib"
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/notify.sh"
+    . "$REPO_ROOT/lib/zimbra_api.sh"
+    . "$REPO_ROOT/lib/jobs.sh"
+    . "$REPO_ROOT/lib/backup.sh"
+    . "$REPO_ROOT/lib/restore.sh"
+    . "$REPO_ROOT/lib/tui.sh"
+    . "$REPO_ROOT/lib/update.sh"
+    # Main Menu -> 4 -> dir path -> pick snap 1 -> scope 2 (Account(s)) -> Enter list all -> 2-3 -> comp=1 -> mode=1 -> dry=y -> live=n -> exit 0
+    zb_tui_main <<< $'4\n'"$DISK_STAGE"$'\n1\n2\n\n2-3\n1\n1\ny\nn\n0\n'
+)"
+assert_contains "$tui_disk_acct_out" "4) Restore from Disk" "Main Menu hiển thị rõ mục 4) Restore from Disk"
+assert_contains "$tui_disk_acct_out" "5) Restore from FTP / SFTP" "Main Menu hiển thị trực tiếp mục 5) Restore from FTP / SFTP"
+assert_contains "$tui_disk_acct_out" "RESTORE FROM DISK (SELECT DIRECTORY)" "Mục 4 đi thẳng tới chọn thư mục trên đĩa"
+assert_not_contains "$tui_disk_acct_out" "Set / Change configured Custom Restore Dir" "Mục 4 đã xóa bỏ hoàn toàn menu con 1/2/3 cũ"
+assert_contains "$tui_disk_acct_out" "Scope              : users (user1@example.com,user2@example.com) -> 2 account(s)" \
+    "Menu 4 -> Restore Account(s) hỗ trợ chọn nhiều account bằng dải số 2-3 chính xác"
+assert_contains "$tui_disk_acct_out" "Dry-run completed: no changes were made" "Menu 4 -> Restore Account(s) Dry-Run hoàn tất an toàn"
+
+tui_disk_full_out="$(
+    export ZB_LIB_DIR="$REPO_ROOT/lib"
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/notify.sh"
+    . "$REPO_ROOT/lib/zimbra_api.sh"
+    . "$REPO_ROOT/lib/jobs.sh"
+    . "$REPO_ROOT/lib/backup.sh"
+    . "$REPO_ROOT/lib/restore.sh"
+    . "$REPO_ROOT/lib/tui.sh"
+    . "$REPO_ROOT/lib/update.sh"
+    zb_tui_main <<< $'4\n'"$DISK_STAGE"$'\n1\n1\n1\n1\ny\nn\n0\n'
+)"
+assert_contains "$tui_disk_full_out" "Scope              : all  -> 3 account(s)" "Menu 4 -> Restore Full chọn toàn bộ 3 account trong snapshot"
+
+# 22n. TUI Menu 5 (Restore from FTP / SFTP): full, single-account & multi-step incremental chain + traversal/chain guards
+MOCK_FTP_DIR="$TEST_TMP/mock_ftp_server"
+mkdir -p "$MOCK_FTP_DIR/remote_backups/full" "$MOCK_FTP_DIR/remote_backups/incremental" "$MOCK_FTP_DIR/remote_backups/account"
+
+FTP_SRC_FULL="$TEST_TMP/ftp_build_full"
+mkdir -p "$FTP_SRC_FULL"/{domains,accounts,passwords,mailboxes}
+printf 'example.com\n' > "$FTP_SRC_FULL/domains/domains.txt"
+printf 'admin@example.com\nuser1@example.com\n' > "$FTP_SRC_FULL/accounts/active_accounts.txt"
+printf 'dn: uid=user1,ou=people,dc=example,dc=com\nobjectClass: zimbraAccount\n' > "$FTP_SRC_FULL/accounts/user1@example.com.ldif"
+cp -- "$MOCK_DATA/normal_mail.tgz" "$FTP_SRC_FULL/mailboxes/admin@example.com.tgz"
+cp -- "$MOCK_DATA/normal_mail.tgz" "$FTP_SRC_FULL/mailboxes/user1@example.com.tgz"
+
+FTP_SRC_CHAIN0="$TEST_TMP/ftp_build_c0"
+FTP_SRC_CHAIN1="$TEST_TMP/ftp_build_c1"
+mkdir -p "$FTP_SRC_CHAIN0"/{domains,accounts,passwords,mailboxes} "$FTP_SRC_CHAIN1"/{domains,accounts,passwords,mailboxes}
+printf 'example.com\n' > "$FTP_SRC_CHAIN0/domains/domains.txt"
+printf 'user1@example.com\n' > "$FTP_SRC_CHAIN0/accounts/active_accounts.txt"
+printf 'dn: uid=user1,ou=people,dc=example,dc=com\nobjectClass: zimbraAccount\n' > "$FTP_SRC_CHAIN0/accounts/user1@example.com.ldif"
+cp -- "$MOCK_DATA/normal_mail.tgz" "$FTP_SRC_CHAIN0/mailboxes/user1@example.com.tgz"
+
+printf 'example.com\n' > "$FTP_SRC_CHAIN1/domains/domains.txt"
+printf 'user1@example.com\n' > "$FTP_SRC_CHAIN1/accounts/active_accounts.txt"
+printf 'dn: uid=user1,ou=people,dc=example,dc=com\nobjectClass: zimbraAccount\n' > "$FTP_SRC_CHAIN1/accounts/user1@example.com.ldif"
+cp -- "$MOCK_DATA/normal_mail.tgz" "$FTP_SRC_CHAIN1/mailboxes/user1@example.com.tgz"
+
+(
+    export ZB_LIB_DIR="$REPO_ROOT/lib"
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/backup.sh"
+    zb_write_manifest "$FTP_SRC_FULL" "full/full-30-11-2026" "ftpjob" "full" "standalone" "0" "none" "0" "1796029100"
+    zb_write_manifest "$FTP_SRC_CHAIN0" "incremental/full-28-11-2026" "ftpincr" "full" "full-28-11-2026" "0" "none" "0" "1795856000"
+    zb_write_manifest "$FTP_SRC_CHAIN1" "incremental/001-incremental-29-11-2026" "ftpincr" "incr" "full-28-11-2026" "1" "incremental/full-28-11-2026" "1795856000" "1795942400"
+)
+# Ensure distinct sorted timestamps in manifests
+sed -i 's/^created_at=.*/created_at=2026-11-30T10:00:00Z/' "$FTP_SRC_FULL/manifest"
+sed -i 's/^created_at=.*/created_at=2026-11-28T10:00:00Z/' "$FTP_SRC_CHAIN0/manifest"
+sed -i 's/^created_at=.*/created_at=2026-11-29T10:00:00Z/' "$FTP_SRC_CHAIN1/manifest"
+
+tar -cf "$MOCK_FTP_DIR/remote_backups/full/full-30-11-2026.tar" -C "$FTP_SRC_FULL" .
+cp -- "$FTP_SRC_FULL/manifest" "$MOCK_FTP_DIR/remote_backups/full/full-30-11-2026.manifest"
+tar -cf "$MOCK_FTP_DIR/remote_backups/incremental/full-28-11-2026.tar" -C "$FTP_SRC_CHAIN0" .
+cp -- "$FTP_SRC_CHAIN0/manifest" "$MOCK_FTP_DIR/remote_backups/incremental/full-28-11-2026.manifest"
+tar -cf "$MOCK_FTP_DIR/remote_backups/incremental/001-incremental-29-11-2026.tar" -C "$FTP_SRC_CHAIN1" .
+cp -- "$FTP_SRC_CHAIN1/manifest" "$MOCK_FTP_DIR/remote_backups/incremental/001-incremental-29-11-2026.manifest"
+
+FTP_STAGE_AREA="$TEST_TMP/ftp_stage_area"
+mkdir -p "$FTP_STAGE_AREA"
+export MOCK_FTP_ROOT="$MOCK_FTP_DIR"
+
+# Test 22n-1: TUI Menu 5 via manual FTP server -> Full archive -> pick specific user (user1@example.com) -> Dry-Run -> keep=no auto-cleanup
+# Main Menu 5 -> enter connection manually (last option) -> proto 1 (ftp) -> host ftp.dr.local -> port 21 -> user ftpadmin -> pass FTP_SECRET_PW -> remote_dir /remote_backups -> ssl n -> pick [1] (full-30-11-2026) -> stage dir -> keep n -> scope 2 (Account) -> Enter -> user1 (2) -> redirect n -> comp 1 -> mode 1 -> dry y -> live n -> exit 0
+tui_ftp_out="$(
+    export ZB_LIB_DIR="$REPO_ROOT/lib"
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/notify.sh"
+    . "$REPO_ROOT/lib/zimbra_api.sh"
+    . "$REPO_ROOT/lib/jobs.sh"
+    . "$REPO_ROOT/lib/backup.sh"
+    . "$REPO_ROOT/lib/restore.sh"
+    . "$REPO_ROOT/lib/tui.sh"
+    . "$REPO_ROOT/lib/update.sh"
+    # Find how many saved FTP sources exist to pick manual index dynamically
+    saved_cnt=0
+    zb_load_settings || true
+    [[ -n "${FTP_HOST:-}" && -n "${FTP_USER:-}" ]] && saved_cnt=$((saved_cnt + 1))
+    while IFS= read -r _jid; do
+        [[ -n "$_jid" ]] || continue
+        zb_job_load "$_jid" >/dev/null 2>&1 || continue
+        [[ -n "${FTP_HOST:-}" && -n "${FTP_USER:-}" ]] && saved_cnt=$((saved_cnt + 1))
+    done < <(zb_job_list_ids 2>/dev/null || true)
+    man_opt=$((saved_cnt + 1))
+    if (( saved_cnt > 0 )); then
+        conn_in="${man_opt}"$'\n1\nftp.dr.local\n21\nftpadmin\nFTP_SECRET_PW\n/remote_backups\nn\n'
+    else
+        conn_in=$'1\n1\nftp.dr.local\n21\nftpadmin\nFTP_SECRET_PW\n/remote_backups\nn\n'
+    fi
+    zb_tui_main <<< $'5\n'"${conn_in}"$'1\n'"$FTP_STAGE_AREA"$'\nn\n2\n\n2\nn\n1\n1\ny\nn\n0\n'
+)"
+assert_contains "$tui_ftp_out" "full-30-11-2026.tar" "Menu 5 (FTP) liệt kê chính xác file archive và metadata từ FTP server"
+assert_contains "$tui_ftp_out" "Scope              : users (user1@example.com) -> 1 account(s)" "Menu 5 (FTP) cho phép chọn đích danh 1 account trong gói Full trên FTP"
+assert_contains "$tui_ftp_out" "Dry-run completed: no changes were made" "Menu 5 (FTP) hoàn tất luồng Dry-Run khôi phục từ FTP"
+ftp_stage_leftover="$(find "$FTP_STAGE_AREA" -mindepth 1 2>/dev/null | wc -l | tr -d '[:space:]')"
+[[ "$ftp_stage_leftover" == "0" ]] \
+    && pass "Menu 5 (FTP) tự động dọn sạch 100% thư mục staging khi chọn keep=no" \
+    || fail "Thư mục staging FTP chưa được dọn sạch ($ftp_stage_leftover item còn sót)"
+
+# Test 22n-2: Incremental chain restore from FTP + SHA-256 verification during live restore (keep=yes)
+incr_ftp_rc=0
+(
+    export ZB_LIB_DIR="$REPO_ROOT/lib"
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/notify.sh"
+    . "$REPO_ROOT/lib/zimbra_api.sh"
+    . "$REPO_ROOT/lib/jobs.sh"
+    . "$REPO_ROOT/lib/backup.sh"
+    . "$REPO_ROOT/lib/restore.sh"
+    zb_ftp_discover_backups "ftp" "ftp.dr.local" "21" "ftpadmin" "FTP_SECRET_PW" "/remote_backups" "no"
+    # Find index of 001-incremental-29-11-2026.tar
+    idx=0 hit=-1
+    while (( idx < ${#ZB_FTP_NAMES[@]} )); do
+        [[ "${ZB_FTP_NAMES[$idx]}" == "001-incremental-29-11-2026.tar" ]] && { hit="$idx"; break; }
+        idx=$((idx + 1))
+    done
+    (( hit >= 0 )) || exit 1
+    zb_ftp_resolve_remote_chain "$hit" "ftp" "ftp.dr.local" "21" "ftpadmin" "FTP_SECRET_PW" "/remote_backups" "no"
+    [[ "${#ZB_FTP_RESOLVED_URLS[@]}" == "2" ]] || exit 2
+    zb_ftp_download_restore_stage "$FTP_STAGE_AREA" "ftp" "ftp.dr.local" "21" "ftpadmin" "FTP_SECRET_PW" "/remote_backups" "no"
+    zb_run_restore --from "$ZB_FTP_STAGE_TARGET_SNAP" --users "user1@example.com" --yes >/dev/null
+) || incr_ftp_rc=$?
+(( incr_ftp_rc == 0 )) \
+    && pass "FTP Restore Incremental: Tự kéo đủ chuỗi 2 bước (000_full -> 001_incr) và verify SHA-256 live restore thành công" \
+    || fail "FTP Incremental restore thất bại (rc=$incr_ftp_rc)"
+rm -rf -- "$FTP_STAGE_AREA"/ftp-restore-* 2>/dev/null || true
+
+# Test 22n-3: Fail-closed when base 000_full is missing on FTP or archive contains path traversal '../'
+rm -f -- "$MOCK_FTP_DIR/remote_backups/incremental/full-28-11-2026.tar" "$MOCK_FTP_DIR/remote_backups/incremental/full-28-11-2026.manifest"
+missing_base_rc=0
+(
+    export ZB_LIB_DIR="$REPO_ROOT/lib"
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/jobs.sh"
+    . "$REPO_ROOT/lib/backup.sh"
+    . "$REPO_ROOT/lib/restore.sh"
+    zb_ftp_discover_backups "ftp" "ftp.dr.local" "21" "ftpadmin" "FTP_SECRET_PW" "/remote_backups" "no"
+    idx=0 hit=-1
+    while (( idx < ${#ZB_FTP_NAMES[@]} )); do
+        [[ "${ZB_FTP_NAMES[$idx]}" == "001-incremental-29-11-2026.tar" ]] && { hit="$idx"; break; }
+        idx=$((idx + 1))
+    done
+    zb_ftp_resolve_remote_chain "$hit" "ftp" "ftp.dr.local" "21" "ftpadmin" "FTP_SECRET_PW" "/remote_backups" "no" >/dev/null 2>&1
+) || missing_base_rc=$?
+(( missing_base_rc != 0 )) \
+    && pass "FTP Safety: Từ chối ngay chuỗi incremental trên FTP bị thiếu bước gốc Full trước khi tải" \
+    || fail "Không chặn chuỗi incremental thiếu bước gốc trên FTP"
+
+# Unsafe tar path traversal '../evil' test via python tarfile
+BAD_TAR="$TEST_TMP/bad_traversal.tar"
+BAD_DEST="$TEST_TMP/bad_dest"
+mkdir -p "$BAD_DEST"
+py_bin="python"
+if command -v python3 >/dev/null 2>&1 && python3 -c "import tarfile" >/dev/null 2>&1; then
+    py_bin="python3"
+fi
+"$py_bin" -c 'import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w") as tf:
+    ti = tarfile.TarInfo("../evil_escape.txt")
+    data = b"pwned"
+    ti.size = len(data)
+    tf.addfile(ti, io.BytesIO(data))
+' "$BAD_TAR"
+trav_rc=0
+(
+    export ZB_LIB_DIR="$REPO_ROOT/lib"
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/restore.sh"
+    _zb_ftp_extract_archive_safe "$BAD_TAR" "$BAD_DEST" "bad_traversal.tar" >/dev/null 2>&1
+) || trav_rc=$?
+(( trav_rc != 0 )) && [[ ! -f "$TEST_TMP/evil_escape.txt" ]] \
+    && pass "FTP Security: Chặn tuyệt đối gói .tar chứa path traversal '../' trước khi giải nén" \
+    || fail "Không chặn được gói .tar chứa '../'"
+
+unset MOCK_FTP_ROOT
+leftover_after_ftp="$(find "$STATE_DIR/run" -type f 2>/dev/null | wc -l | tr -d '[:space:]')"
+[[ "$leftover_after_ftp" == "0" ]] \
+    && pass "Dọn sạch 100% file tạm và credentials (.ftp_rest_*, .ftp_mf_*) trong $STATE_DIR/run" \
+    || fail "Còn sót $leftover_after_ftp file tạm trong $STATE_DIR/run sau khi test Menu 4 & 5"
 
 printf '\n============================================================\n'
 printf 'HOÀN TẤT KIỂM THỬ TỰ ĐỘNG: %d/%d bài kiểm tra ĐẠT (0 lỗi)\n' "$PASS_COUNT" "$PASS_COUNT"

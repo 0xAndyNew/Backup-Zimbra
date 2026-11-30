@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.27"
+    version = "0.3.28"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -89,7 +89,14 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
-- **Full Production Security, Integrity & Reliability Audit (`v{version}`)**:
+- **Streamlined TUI Menu 4 — Restore from Disk (`4) Restore from Disk`)**:
+  - Replaces the old 3-option config submenu (`configured Custom Restore Dir` / `one-time path` / `set/change path`) with a direct directory prompt so admins immediately scan any local/mounted directory (`NAS`, `USB`, `full`, `incremental`, `account`, or legacy backups) and choose **Restore Full** or **Select Specific Account(s)** (auto-selecting single-account snapshots).
+- **Direct TUI Menu 5 — Restore from FTP / SFTP (`5) Restore from FTP / SFTP`)**:
+  - Adds **Restore from FTP / SFTP** directly on the Main Menu (supporting saved Global FTP, per-Job FTP profiles, or manual one-time FTP/SFTP/FTPS server entry).
+  - Discovers remote `.tar` / `.tar.gz` archives + `.manifest` metadata across `/`, `/full/`, `/incremental/`, `/account/`, and `chain-*/`, resolves full incremental chains before downloading, verifies disk space & tar path-traversal safety before extracting to a local staging directory, supports **Restore Full** or **Select Specific Account(s)**, and auto-cleans staging files (with optional keep-local `[y/N]`).
+- **Unified Account Picker with Keyword Filtering & Ranges**:
+  - Enhances snapshot account selection inside TUI restore flows to support keyword filtering, direct email entry, numeric ranges (`1-3,5`), `'r'` re-filter, and mailbox archive size display.
+- **Full Production Security, Integrity & Reliability Audit**:
   - **RPM Packaging & Uninstall Security**: Fixes RPM v4 payload alignment (`build_rpm.py` removes bogus padding after main header + adds self-check), adds `diffutils` dependency, switches `.deb` tar archives to GNU format, and hardens `%preun`/`%postun` against symlink/race issues (`/tmp` temp dir, read-only `flock`, `find -delete`, balanced cron checks).
   - **Backup Integrity & Self-Healing**: Runs `gzip -t` before checking empty incremental archives (corrupted `<1024`-byte responses can no longer masquerade as `.empty`), verifies every parallel worker completion marker (OOM/signal aborts fail cleanly instead of destroying FFI/SFB archives), repairs self-healing Full promotion for `failed_accounts.txt` + FFI post-prune path tracking, and safely terminates descendant worker process trees.
   - **Restore Safety & Ubuntu `mawk 1.3.3` Compatibility**: Replaces `[[:space:]]` with `[ \t]` across `awk` scripts (fixing Ubuntu 18.04 SHA-256 restore verification & `--only mailbox` activation), enforces fail-closed SHA-256 & unbroken incremental restore chains, fixes `--mode reset` per-account tracking across multi-step chains, and catches silent `zmprov -f` errors.
@@ -110,7 +117,7 @@ def main():
 - **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 9)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **373/373** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **388/388** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`

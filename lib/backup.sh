@@ -1976,7 +1976,7 @@ zb_sort_backup_names_chronologically() {
         NF {
             name = $0
             stem = name
-            sub(/\.(tar|manifest)$/, "", stem)
+            sub(/\.(tar\.gz|tgz|tar|manifest)$/, "", stem)
             step = 0
             if (match(stem, /^[0-9][0-9][0-9][_-]/)) {
                 step = substr(stem, 1, 3) + 0

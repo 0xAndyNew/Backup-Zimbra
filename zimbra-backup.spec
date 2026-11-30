@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.27
+Version:        0.3.28
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -122,6 +122,11 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.28-1
+- Simplify TUI Menu 4 into 'Restore from Disk' (direct directory picker -> Restore Full or specific Account(s), removing the 3-option config submenu)
+- Add '5) Restore from FTP / SFTP' directly to the Main Menu (supports Global FTP, per-Job FTP, and manual FTP/SFTP server connection with incremental chain resolution, disk-space checks, tar traversal guard, and auto-cleanup staging)
+- Unify interactive snapshot/live account picker with keyword filtering and numeric ranges (1-5)
+
 * Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.27-1
 - Label Menu 3 ad-hoc restore source clearly as numbered '<N>) Restore Account' instead of 'u) Ad-hoc Account' (while keeping 'u' alias compatible)
 

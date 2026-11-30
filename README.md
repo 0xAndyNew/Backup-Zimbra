@@ -1,4 +1,4 @@
-# Zimbra Backup & Restore (`zimbra-backup` v0.3.27)
+# Zimbra Backup & Restore (`zimbra-backup` v0.3.28)
 
 [![Release](https://img.shields.io/github/v/release/0xAndyNew/Backup-Zimbra?color=brightgreen&label=Release)](https://github.com/0xAndyNew/Backup-Zimbra/releases)
 [![CI](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml)
@@ -8,7 +8,7 @@
 [![Packages](https://img.shields.io/badge/Packages-RPM_%7C_DEB-success.svg)]()
 [![Bash](https://img.shields.io/badge/Bash-4.2%2B-lightgrey.svg)]()
 [![Encoding](https://img.shields.io/badge/Encoding-100%25_Pure_7--bit_ASCII-brightgreen.svg)]()
-[![Tests](https://img.shields.io/badge/Tests-373%2F373_Passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-388%2F388_Passing-brightgreen.svg)]()
 
 > 🌐 **[English Documentation](README_EN.md)** | **[Tài liệu Tiếng Việt](README.md)** | **[Hướng dẫn sử dụng chi tiết từng bước](HUONG_DAN_SU_DUNG.md)**
 
@@ -22,19 +22,19 @@ Bộ công cụ đóng gói `.rpm` và `.deb` hợp nhất chuyên nghiệp dàn
 
 ### 1. Trên RHEL / CentOS / Rocky Linux / AlmaLinux (7, 8, 9):
 ```bash
-curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.27/zimbra-backup-0.3.27-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
+curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.28/zimbra-backup-0.3.28-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
 ```
 *(Cài đặt trực tiếp gói đơn qua `rpm -Uvh`, hoàn toàn không động tới repo hệ điều hành hay bất kỳ lệnh cập nhật hệ thống nào).*
 
 ### 2. Trên Ubuntu 18.04 / 20.04 / 22.04 LTS (Debian):
 ```bash
-curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.27/zimbra-backup_0.3.27-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
+curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.28/zimbra-backup_0.3.28-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
 ```
 *(Tuyệt đối không chạy `apt update` hay cập nhật hệ điều hành trên máy chủ Zimbra; từ v0.3.18 gói DEB chỉ phụ thuộc `mawk | gawk` có sẵn mặc định trên Ubuntu nên `dpkg -i` cài thành công ngay không cần `apt`).*
 
 ### 3. Khởi động giao diện, Chẩn đoán an toàn & Kiểm tra cập nhật:
 ```bash
-zimbra-backup                # Mở Menu TUI (mục 8 cập nhật, mục 9 chẩn đoán hệ thống)
+zimbra-backup                # Mở Menu TUI (mục 9 cập nhật, mục 10 chẩn đoán hệ thống)
 zimbra-backup doctor         # Kiểm tra tổng thể an toàn hệ thống (100% Read-Only)
 zimbra-backup update --check # Chỉ kiểm tra xem đã là bản mới nhất chưa
 sudo zimbra-backup update    # Kiểm tra & hỏi xác nhận [y/N] trước khi cập nhật riêng zimbra-backup
@@ -65,30 +65,31 @@ sudo dpkg -P zimbra-backup
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.27) - mail.domain.com
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.28) - mail.domain.com
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
 ------------------------------------------------------------
   1) Jobs & Crontab Schedule   (Create, Edit, Enable/Disable, Delete)
   2) Run Backup Now            (Run Job, Force Full, Single Account)
-  3) Restore Backup (Job/Acct) (Configured Jobs or Ad-hoc Account Backups)
-  4) Restore from Custom Dir   (Configure / Scan Other Directory)
-  5) Backup Catalog & Verify   (Job Snapshots, Search Users, SHA-256)
-  6) Global Settings & Alerts  (Storage, Disk Limits, Alerts)
-  7) View Logs
-  8) Check for Updates         (Compare with latest GitHub release)
-  9) System Health Check       (Read-only safety & SSL/disk doctor)
+  3) Restore Backup (Job/Acct) (Configured Jobs or Restore Account)
+  4) Restore from Disk         (Select Directory: Restore Full or Account)
+  5) Restore from FTP / SFTP   (Download & Restore from Remote Server)
+  6) Backup Catalog & Verify   (Job Snapshots, Search Users, SHA-256)
+  7) Global Settings & Alerts  (Storage, Disk Limits, Alerts)
+  8) View Logs
+  9) Check for Updates         (Compare with latest GitHub release)
+ 10) System Health Check       (Read-only safety & SSL/disk doctor)
   0) Exit
 ============================================================
-Select [0-9]:
+Select [0-10]:
 ```
 
 ---
 
 ## 📊 Bảng so sánh tính năng vượt trội
 
-| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.27 |
+| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.28 |
 |---|:---:|:---:|:---:|
 | **Chi phí bản quyền** | Miễn phí | Rất đắt đỏ theo năm | **100% Miễn phí & Open Source (MIT)** |
 | **Gói cài đặt chuẩn OS** | ❌ Không có (file rời) | Có | **✅ Đầy đủ gói RPM & DEB** |
@@ -110,11 +111,14 @@ Select [0-9]:
 
 ---
 
-## 🌟 Điểm nổi bật trong phiên bản v0.3.27
+## 🌟 Điểm nổi bật trong phiên bản v0.3.28
 
-1. **Sao Lưu & Khôi Phục Tài Khoản Lẻ 1 Chạm (`Menu 2 -> 3` & `Menu 3 -> u`)**:
+1. **Menu 4 (Restore from Disk) & Menu 5 (Restore from FTP / SFTP) Trực Quan Trên Main Menu**:
+   - **Restore from Disk (`Menu 4`)**: Bỏ menu cấu hình phụ rườm rà — chọn thẳng thư mục bất kỳ trên ổ đĩa/NAS/USB, quét danh sách snapshot (bao gồm cả backup 1 account) rồi chọn **Restore Full** hoặc **chọn đúng Account(s)** cần khôi phục (hỗ trợ lọc từ khóa & chọn dải số `1-3`).
+   - **Restore from FTP / SFTP (`Menu 5`)**: Kết nối tới Global FTP, cấu hình FTP của Job, hoặc nhập server FTP/SFTP thủ công; duyệt danh sách `.tar` / `.manifest`, tự kiểm tra & tải đủ chuỗi incremental (nếu cần) về staging an toàn và khôi phục Full hoặc từng Account.
+2. **Sao Lưu & Khôi Phục Tài Khoản Lẻ 1 Chạm (`Menu 2 -> 3` & `Menu 3 -> Restore Account`)**:
    - **Backup lẻ (`Menu 2 -> 3`)**: Bấm **Enter** xổ toàn bộ danh sách tài khoản trên Zimbra (tự loại bỏ tài khoản hệ thống & DL), lọc theo từ khóa/domain, chọn bằng số hoặc dải số (`1,3,5` hoặc `1-3`).
-   - **Restore lẻ (`Menu 3 -> u`)**: Chọn trực tiếp nguồn `u) Ad-hoc Account` (`/home/backup/account`) ngay trong Menu 3 mà không cần gõ lại đường dẫn, tự nhận diện tài khoản đơn và giữ đầy đủ tùy chọn đổi email đích / subfolder / dry-run.
+   - **Restore lẻ (`Menu 3`)**: Chọn trực tiếp mục đánh số **`<N>) Restore Account`** (`/home/backup/account`) ngay trong Menu 3 mà không cần gõ lại đường dẫn, tự nhận diện tài khoản đơn và giữ đầy đủ tùy chọn đổi email đích / subfolder / dry-run.
 2. **Tối Ưu Zero-Impact Bảo Vệ Tuyệt Đối Mail Server Đang Chạy**:
    - Gộp xuất toàn bộ Domain (`gd`), Distribution List (`gdl`), Account (`ga`), Chữ ký (`gsig`) và cấu hình cổng vào các batch `zmprov -l -f` duy nhất, giảm hàng trăm tiến trình Java JVM xuống vài giây xử lý; khôi phục hàng loạt LDAP (`zb_zmprov_batch`) và tạo thư mục `subfolder` qua `curl` SOAP **0 JVM**.
    - Lưu trạng thái lỗi chứng chỉ SSL PKIX để không bao giờ gọi lại `zmsoap` dư thừa, hoạt động trơn tru trên cả server hết hạn SSL lẫn thuần HTTP (`8080/80`), đồng thời bảo vệ dung lượng tối thiểu khi lưu chung phân vùng với `/opt/zimbra`.
@@ -122,7 +126,7 @@ Select [0-9]:
    - Khi 1–2 hòm thư gặp lỗi cục bộ (ví dụ đang `maintenance`) hoặc bị xóa giữa chừng (`NO_SUCH_ACCOUNT`), hệ thống giữ nguyên an toàn bản sao lưu của toàn bộ các tài khoản còn lại, gửi cảnh báo `[WARN]` nêu đích danh tài khoản lỗi và tự động xuất bù bản `Full` cho tài khoản đó (cũng như mọi tài khoản mới tạo) ở lần chạy kế tiếp.
 3. **Chẩn Đoán An Toàn Hệ Thống `zimbra-backup doctor` (100% Read-Only)**:
    - Kiểm tra nhanh toàn diện 5 lớp bảo vệ (quyền tiến trình & `renice`/`ionice`, xác thực SOAP/SSL/REST, an toàn phân vùng lưu trữ & `/opt/zimbra`, tính toàn vẹn Crontab Zimbra, và trạng thái khóa/thư mục tạm) mà không ghi bất kỳ thay đổi nào lên server.
-4. **Kiểm Tra & Tự Cập Nhật Phiên Bản (`TUI Mục 8` & `zimbra-backup update`)**:
+4. **Kiểm Tra & Tự Cập Nhật Phiên Bản (`TUI Mục 9` & `zimbra-backup update`)**:
    - Giữ trọn vẹn tính năng tự kiểm tra & nâng cấp qua GitHub Releases có xác nhận `[y/N]` + xác minh SHA-256, tương thích Ubuntu Zero-APT (`mawk | gawk`), 100% Pure 7-bit ASCII và chuẩn LF trên toàn bộ 16 file đóng gói.
 
 ---

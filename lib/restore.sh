@@ -224,7 +224,7 @@ zb_print_backup_catalog() {
             jroot="$(zb_list_job_storage_roots "$filter_job" 2>/dev/null || printf '')"
             zb_msg "No backups found for job '$filter_job' (${jroot:-unknown path})."
         elif [[ -z "$(zb_job_list_ids)" ]]; then
-            zb_msg "No backup jobs configured yet (create a job first, or use --dir <path> / Menu 4 for custom directories)."
+            zb_msg "No backup jobs configured yet (create a job first, or use --dir <path> / Menu 4 for disk restore)."
         else
             zb_msg "No backups found in configured backup job directories."
         fi
@@ -1634,4 +1634,821 @@ zb_cli_backup() {
             return 1
             ;;
     esac
+}
+
+# ==============================================================================
+# Remote FTP / SFTP Discovery, Chain Resolution & Verified Staging Engine
+# ==============================================================================
+
+ZB_FTP_URLS=()
+ZB_FTP_DIRS=()
+ZB_FTP_NAMES=()
+ZB_FTP_MF_URLS=()
+ZB_FTP_JOBS=()
+ZB_FTP_TYPES=()
+ZB_FTP_RAW_TYPES=()
+ZB_FTP_DATES=()
+ZB_FTP_ACCOUNTS=()
+ZB_FTP_BYTES=()
+ZB_FTP_CHAINS=()
+ZB_FTP_SEQS=()
+
+ZB_FTP_RESOLVED_URLS=()
+ZB_FTP_RESOLVED_MF_URLS=()
+ZB_FTP_RESOLVED_NAMES=()
+ZB_FTP_RESOLVED_BYTES=0
+ZB_FTP_RESOLVED_CHAIN_ID=""
+ZB_FTP_PROBED_DIRS=()
+
+ZB_FTP_STAGE_RUN_DIR=""
+ZB_FTP_STAGE_TARGET_SNAP=""
+
+ZB_FTP_EFF_PROTO="ftp"
+ZB_FTP_EFF_PORT="21"
+ZB_FTP_BASE_URL=""
+ZB_FTP_REMOTE_BASE="/"
+ZB_FTP_CURL_CFG=""
+ZB_FTP_CURL_ARGS=()
+
+_zb_ftp_cleanup_ctx() {
+    if [[ -n "${ZB_FTP_CURL_CFG:-}" && -f "$ZB_FTP_CURL_CFG" ]]; then
+        rm -f -- "$ZB_FTP_CURL_CFG" 2>/dev/null || true
+    fi
+    ZB_FTP_CURL_CFG=""
+    ZB_FTP_CURL_ARGS=()
+}
+
+_zb_ftp_prepare_ctx() {
+    local proto="${1:-ftp}"
+    local host="${2:-}"
+    local port="${3:-21}"
+    local user="${4:-}"
+    local pass="${5:-}"
+    local remote_dir="${6:-/}"
+    local ssl="${7:-no}"
+
+    _zb_ftp_cleanup_ctx
+    host="$(zb_trim "$host")"
+    user="$(zb_trim "$user")"
+    remote_dir="$(zb_trim "$remote_dir")"
+    proto="${proto,,}"
+
+    [[ -n "$host" && -n "$user" ]] || { zb_err "FTP/SFTP host and username are required."; return 1; }
+    [[ "$host" != *[[:space:]]* && "$host" != */* && "$host" != *@* ]] || { zb_err "Invalid FTP/SFTP host '$host'."; return 1; }
+    [[ "$proto" == "ftp" || "$proto" == "sftp" ]] || { zb_err "Invalid FTP protocol '$proto' (use ftp or sftp)."; return 1; }
+
+    port="$(zb_trim "$port")"
+    [[ -n "$port" ]] || port="21"
+    if [[ "$proto" == "sftp" && "$port" == "21" ]]; then
+        port="22"
+    fi
+    [[ "$port" =~ ^[0-9]+$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || {
+        zb_err "Invalid FTP/SFTP port '$port'."
+        return 1
+    }
+    port="$((10#$port))"
+
+    [[ -n "$remote_dir" ]] || remote_dir="/"
+    [[ "$remote_dir" == /* ]] || remote_dir="/$remote_dir"
+    while [[ "$remote_dir" == *"//"* ]]; do
+        remote_dir="${remote_dir//\/\//\/}"
+    done
+    if [[ "$remote_dir" != "/" ]]; then
+        remote_dir="${remote_dir%/}"
+    fi
+
+    zb_ensure_state_dirs || return 1
+    ZB_FTP_CURL_CFG="$(mktemp "$ZB_RUN_DIR/.ftp_rest.XXXXXX")" || return 1
+    chmod 600 "$ZB_FTP_CURL_CFG"
+    printf 'user = "%s:%s"\n' "$(zb_curl_escape "$user")" "$(zb_curl_escape "$pass")" > "$ZB_FTP_CURL_CFG"
+
+    ZB_FTP_EFF_PROTO="$proto"
+    ZB_FTP_EFF_PORT="$port"
+    ZB_FTP_REMOTE_BASE="$remote_dir"
+    ZB_FTP_CURL_ARGS=(--fail --silent --show-error --connect-timeout 15 -K "$ZB_FTP_CURL_CFG")
+    if [[ "$proto" == "sftp" ]]; then
+        ZB_FTP_BASE_URL="sftp://${host}:${port}"
+        ZB_FTP_CURL_ARGS+=(--insecure)
+    else
+        ZB_FTP_BASE_URL="ftp://${host}:${port}"
+        if [[ "$ssl" == "yes" ]]; then
+            ZB_FTP_CURL_ARGS+=(--ssl-reqd --insecure)
+        fi
+    fi
+    return 0
+}
+
+_zb_ftp_list_dir_entries() {
+    local dir_url="$1"
+    local raw="" line=""
+    raw="$(curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 30 --list-only "$dir_url" 2>/dev/null || true)"
+    [[ -n "$raw" ]] || return 0
+    while IFS= read -r line; do
+        line="$(zb_trim "$line")"
+        line="${line##* }"
+        line="${line%/}"
+        line="${line##*/}"
+        [[ -n "$line" && "$line" != "." && "$line" != ".." && "$line" != .pending.* ]] || continue
+        printf '%s\n' "$line"
+    done <<< "$raw"
+}
+
+_zb_ftp_infer_date_from_name() {
+    local fname="$1"
+    awk -v s="$fname" 'BEGIN {
+        sub(/\.(tar\.gz|tgz|tar|manifest)$/, "", s)
+        hms = "00:00:00"
+        if (match(s, /[_-][0-9][0-9][0-9][0-9][0-9][0-9]$/)) {
+            raw_h = substr(s, RSTART + 1, 6)
+            hms = substr(raw_h, 1, 2) ":" substr(raw_h, 3, 2) ":" substr(raw_h, 5, 2)
+            s = substr(s, 1, RSTART - 1)
+        }
+        if (match(s, /[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9](_[0-9]+)?$/)) {
+            dd = substr(s, RSTART, 2)
+            mm = substr(s, RSTART + 3, 2)
+            yy = substr(s, RSTART + 6, 4)
+            printf "%s-%s-%s %s", yy, mm, dd, hms
+        } else if (match(s, /[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9](_[0-9]+)?$/)) {
+            ymd = substr(s, RSTART, 8)
+            printf "%s-%s-%s %s", substr(ymd,1,4), substr(ymd,5,2), substr(ymd,7,2), hms
+        } else {
+            printf "unknown"
+        }
+    }'
+}
+
+_zb_ftp_format_display_type() {
+    local rtype="$1"
+    local rseq="$2"
+    local rdir="$3"
+    local rchain="$4"
+    if [[ "$rdir" == *"/account/"* ]]; then
+        printf 'account'
+    elif [[ "$rchain" == ffi-* || "$rdir" == *"Forever-Forward-Incremental"* ]]; then
+        [[ "$rtype" == "incr" ]] && printf 'ffi-incr(#%s)' "$rseq" || printf 'ffi-full'
+    elif [[ "$rdir" == *"Synthetic-Full-Backup"* ]]; then
+        [[ "$rtype" == "incr" ]] && printf 'sfb-incr(#%s)' "$rseq" || printf 'synth-full'
+    elif [[ "$rtype" == "incr" ]]; then
+        printf 'incr(#%s)' "$rseq"
+    else
+        printf '%s' "$rtype"
+    fi
+}
+
+_zb_ftp_archive_stem() {
+    local fname="$1"
+    case "$fname" in
+        *.tar.gz) printf '%s' "${fname%.tar.gz}" ;;
+        *.tgz)    printf '%s' "${fname%.tgz}" ;;
+        *.tar)    printf '%s' "${fname%.tar}" ;;
+        *)        printf '%s' "$fname" ;;
+    esac
+}
+
+_zb_ftp_fetch_manifest_at() {
+    local idx="$1"
+    local tmp_mf="$2"
+    local mf_url="${ZB_FTP_MF_URLS[$idx]:-}"
+    [[ -n "$mf_url" ]] || return 1
+    curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 15 -o "$tmp_mf" "$mf_url" >/dev/null 2>&1 || return 1
+    [[ -s "$tmp_mf" ]] && zb_read_manifest_meta "$tmp_mf" || return 1
+
+    ZB_FTP_JOBS[$idx]="${MF_JOB_ID:-${ZB_FTP_JOBS[$idx]}}"
+    ZB_FTP_RAW_TYPES[$idx]="${MF_BACKUP_TYPE:-${ZB_FTP_RAW_TYPES[$idx]}}"
+    ZB_FTP_DATES[$idx]="${MF_CREATED_AT:-${ZB_FTP_DATES[$idx]}}"
+    ZB_FTP_ACCOUNTS[$idx]="${MF_ACCOUNTS_COUNT:-?}"
+    ZB_FTP_BYTES[$idx]="${MF_TOTAL_BYTES:-0}"
+    ZB_FTP_CHAINS[$idx]="${MF_CHAIN_ID:-standalone}"
+    ZB_FTP_SEQS[$idx]="${MF_CHAIN_SEQ:-0}"
+    ZB_FTP_TYPES[$idx]="$(_zb_ftp_format_display_type "${ZB_FTP_RAW_TYPES[$idx]}" "${ZB_FTP_SEQS[$idx]}" "${ZB_FTP_DIRS[$idx]}" "${ZB_FTP_CHAINS[$idx]}")"
+    return 0
+}
+
+zb_ftp_discover_backups() {
+    local proto="${1:-ftp}"
+    local host="${2:-}"
+    local port="${3:-21}"
+    local user="${4:-}"
+    local pass="${5:-}"
+    local remote_dir="${6:-/}"
+    local ssl="${7:-no}"
+
+    ZB_FTP_URLS=()
+    ZB_FTP_DIRS=()
+    ZB_FTP_NAMES=()
+    ZB_FTP_MF_URLS=()
+    ZB_FTP_JOBS=()
+    ZB_FTP_TYPES=()
+    ZB_FTP_RAW_TYPES=()
+    ZB_FTP_DATES=()
+    ZB_FTP_ACCOUNTS=()
+    ZB_FTP_BYTES=()
+    ZB_FTP_CHAINS=()
+    ZB_FTP_SEQS=()
+    ZB_FTP_PROBED_DIRS=()
+
+    local mf_tmp=""
+    _zb_ftp_discover_cleanup() {
+        local rc=$?
+        trap - RETURN
+        [[ -n "${mf_tmp:-}" && -f "$mf_tmp" ]] && rm -f -- "$mf_tmp" 2>/dev/null || true
+        _zb_ftp_cleanup_ctx
+        return "$rc"
+    }
+    trap '_zb_ftp_discover_cleanup' RETURN
+
+    _zb_ftp_prepare_ctx "$proto" "$host" "$port" "$user" "$pass" "$remote_dir" "$ssl" || return 1
+
+    # Verify remote base connectivity first so auth/network errors surface clearly
+    local probe_out=""
+    if ! probe_out="$(curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 20 --list-only "${ZB_FTP_BASE_URL}${ZB_FTP_REMOTE_BASE%/}/" 2>&1 >/dev/null)"; then
+        zb_err "Failed connecting to remote directory ${ZB_FTP_EFF_PROTO}://${host}:${ZB_FTP_EFF_PORT}${ZB_FTP_REMOTE_BASE}: ${probe_out:-connection/auth error}"
+        return 1
+    fi
+
+    local rbase_slash="${ZB_FTP_REMOTE_BASE%/}/"
+    [[ "$ZB_FTP_REMOTE_BASE" == "/" ]] && rbase_slash="/"
+
+    local -a queue_paths=("$rbase_slash")
+    local rleaf="${ZB_FTP_REMOTE_BASE##*/}"
+    if [[ "$rleaf" != "full" && "$rleaf" != "incremental" && "$rleaf" != "account" ]]; then
+        queue_paths+=("${rbase_slash}full/" "${rbase_slash}incremental/" "${rbase_slash}account/")
+    fi
+
+    local -A seen_probe=() seen_urls=()
+    local -a raw_dirs=() raw_names=() raw_mfs=()
+    local q_idx=0 p_path d_url entry
+
+    while (( q_idx < ${#queue_paths[@]} )); do
+        p_path="${queue_paths[$q_idx]}"
+        q_idx=$((q_idx + 1))
+        [[ "$p_path" == */ ]] || p_path="${p_path}/"
+        while [[ "$p_path" == *"//"* ]]; do
+            p_path="${p_path//\/\//\/}"
+        done
+        [[ -z "${seen_probe[$p_path]:-}" ]] || continue
+        seen_probe["$p_path"]=1
+        ZB_FTP_PROBED_DIRS+=("$p_path")
+        d_url="${ZB_FTP_BASE_URL}${p_path}"
+
+        local -a dir_entries=()
+        local -A dir_mf_set=()
+        while IFS= read -r entry; do
+            [[ -n "$entry" ]] || continue
+            dir_entries+=("$entry")
+            if [[ "$entry" == *.manifest ]]; then
+                dir_mf_set["$entry"]=1
+            elif [[ "$entry" == chain-* && "$entry" != *.tar && "$entry" != *.tar.gz && "$entry" != *.tgz ]]; then
+                queue_paths+=("${p_path}${entry}/")
+            fi
+        done < <(_zb_ftp_list_dir_entries "$d_url")
+
+        for entry in "${dir_entries[@]+"${dir_entries[@]}"}"; do
+            case "$entry" in
+                *.tar|*.tar.gz)
+                    local full_u="${d_url}${entry}"
+                    [[ -z "${seen_urls[$full_u]:-}" ]] || continue
+                    seen_urls["$full_u"]=1
+                    local stem mf_u=""
+                    stem="$(_zb_ftp_archive_stem "$entry")"
+                    if [[ -n "${dir_mf_set[${stem}.manifest]:-}" ]]; then
+                        mf_u="${d_url}${stem}.manifest"
+                    fi
+                    raw_dirs+=("$d_url")
+                    raw_names+=("$entry")
+                    raw_mfs+=("$mf_u")
+                    ;;
+            esac
+        done
+    done
+
+    local total="${#raw_names[@]}"
+    (( total > 0 )) || return 0
+
+    # Sort archive filenames chronologically first so newest entries sit at top when prefetching manifests
+    local sort_in=""
+    sort_in="$(mktemp "$ZB_RUN_DIR/.ftp_sort.XXXXXX")" || sort_in=""
+    local -a ordered_indices=()
+    local i=0
+    if [[ -n "$sort_in" ]]; then
+        while (( i < total )); do
+            printf '%s\t%d\n' "${raw_names[$i]}" "$i" >> "$sort_in"
+            i=$((i + 1))
+        done
+        local -a chrono_indices=()
+        local _n _idx_line
+        while IFS= read -r _n; do
+            [[ -n "$_n" ]] || continue
+            i=0
+            while (( i < total )); do
+                if [[ "${raw_names[$i]}" == "$_n" ]]; then
+                    # guard duplicate name in different dir by checking already added
+                    local dup=0 _e
+                    for _e in "${chrono_indices[@]+"${chrono_indices[@]}"}"; do
+                        [[ "$_e" == "$i" ]] && { dup=1; break; }
+                    done
+                    if (( dup == 0 )); then
+                        chrono_indices+=("$i")
+                        break
+                    fi
+                fi
+                i=$((i + 1))
+            done
+        done < <(printf '%s\n' "${raw_names[@]}" | zb_sort_backup_names_chronologically)
+        rm -f -- "$sort_in"
+        i=$(( ${#chrono_indices[@]} - 1 ))
+        while (( i >= 0 )); do
+            ordered_indices+=("${chrono_indices[$i]}")
+            i=$((i - 1))
+        done
+    fi
+    if (( ${#ordered_indices[@]} != total )); then
+        ordered_indices=()
+        i=$((total - 1))
+        while (( i >= 0 )); do
+            ordered_indices+=("$i")
+            i=$((i - 1))
+        done
+    fi
+
+    mf_tmp="$(mktemp "$ZB_RUN_DIR/.ftp_mf.XXXXXX")" || return 1
+    local mf_budget=40
+    local out_pos=0 orig_i
+    for orig_i in "${ordered_indices[@]}"; do
+        local rd="${raw_dirs[$orig_i]}"
+        local rn="${raw_names[$orig_i]}"
+        local rm="${raw_mfs[$orig_i]}"
+        local ru="${rd}${rn}"
+        local cat_hint="ftp"
+        local rtype="full" rseq="0" rchain="standalone" rjob="ftp"
+
+        if [[ "$rd" == *"/account/"* ]]; then
+            cat_hint="account"
+            rjob="account"
+        elif [[ "$rd" == *"/incremental/"* || "$rd" == *"/chain-"* ]]; then
+            cat_hint="incremental"
+        elif [[ "$rd" == *"/full/"* ]]; then
+            cat_hint="full"
+        fi
+
+        if [[ "$rn" =~ ^([0-9]{3})[-_]incremental[-_] || "$rn" =~ ^([0-9]{3})_incr ]]; then
+            rtype="incr"
+            rseq="$((10#${BASH_REMATCH[1]}))"
+        fi
+
+        local rdate
+        rdate="$(_zb_ftp_infer_date_from_name "$rn")"
+
+        ZB_FTP_URLS+=("$ru")
+        ZB_FTP_DIRS+=("$rd")
+        ZB_FTP_NAMES+=("$rn")
+        ZB_FTP_MF_URLS+=("$rm")
+        ZB_FTP_JOBS+=("$rjob")
+        ZB_FTP_RAW_TYPES+=("$rtype")
+        ZB_FTP_DATES+=("$rdate")
+        ZB_FTP_ACCOUNTS+=("?")
+        ZB_FTP_BYTES+=("0")
+        ZB_FTP_CHAINS+=("$rchain")
+        ZB_FTP_SEQS+=("$rseq")
+        ZB_FTP_TYPES+=("$(_zb_ftp_format_display_type "$rtype" "$rseq" "$rd" "$rchain")")
+
+        if [[ -n "$rm" ]] && (( mf_budget > 0 )); then
+            _zb_ftp_fetch_manifest_at "$out_pos" "$mf_tmp" >/dev/null 2>&1 || true
+            mf_budget=$((mf_budget - 1))
+        fi
+        out_pos=$((out_pos + 1))
+    done
+
+    # Re-sort populated entries by CREATED_AT DESC, CHAIN_SEQ DESC so display matches local catalog
+    if (( out_pos > 1 )); then
+        local resort_tmp
+        resort_tmp="$(mktemp "$ZB_RUN_DIR/.ftp_rsort.XXXXXX")" || resort_tmp=""
+        if [[ -n "$resort_tmp" ]]; then
+            i=0
+            while (( i < out_pos )); do
+                local sv="${ZB_FTP_SEQS[$i]:-0}"
+                [[ "$sv" =~ ^[0-9]+$ ]] || sv=0
+                printf '%s\t%06d\t%s\t%d\n' "${ZB_FTP_DATES[$i]}" "$((10#$sv))" "${ZB_FTP_NAMES[$i]}" "$i" >> "$resort_tmp"
+                i=$((i + 1))
+            done
+            local -a n_urls=() n_dirs=() n_names=() n_mfs=() n_jobs=() n_types=() n_rtypes=() n_dates=() n_accs=() n_bytes=() n_chains=() n_seqs=()
+            local _d _s _nm s_orig
+            while IFS=$'\t' read -r _d _s _nm s_orig; do
+                n_urls+=("${ZB_FTP_URLS[$s_orig]}")
+                n_dirs+=("${ZB_FTP_DIRS[$s_orig]}")
+                n_names+=("${ZB_FTP_NAMES[$s_orig]}")
+                n_mfs+=("${ZB_FTP_MF_URLS[$s_orig]}")
+                n_jobs+=("${ZB_FTP_JOBS[$s_orig]}")
+                n_types+=("${ZB_FTP_TYPES[$s_orig]}")
+                n_rtypes+=("${ZB_FTP_RAW_TYPES[$s_orig]}")
+                n_dates+=("${ZB_FTP_DATES[$s_orig]}")
+                n_accs+=("${ZB_FTP_ACCOUNTS[$s_orig]}")
+                n_bytes+=("${ZB_FTP_BYTES[$s_orig]}")
+                n_chains+=("${ZB_FTP_CHAINS[$s_orig]}")
+                n_seqs+=("${ZB_FTP_SEQS[$s_orig]}")
+            done < <(LC_ALL=C sort -r "$resort_tmp" 2>/dev/null || true)
+            rm -f -- "$resort_tmp"
+            if (( ${#n_urls[@]} == out_pos )); then
+                ZB_FTP_URLS=("${n_urls[@]}")
+                ZB_FTP_DIRS=("${n_dirs[@]}")
+                ZB_FTP_NAMES=("${n_names[@]}")
+                ZB_FTP_MF_URLS=("${n_mfs[@]}")
+                ZB_FTP_JOBS=("${n_jobs[@]}")
+                ZB_FTP_TYPES=("${n_types[@]}")
+                ZB_FTP_RAW_TYPES=("${n_rtypes[@]}")
+                ZB_FTP_DATES=("${n_dates[@]}")
+                ZB_FTP_ACCOUNTS=("${n_accs[@]}")
+                ZB_FTP_BYTES=("${n_bytes[@]}")
+                ZB_FTP_CHAINS=("${n_chains[@]}")
+                ZB_FTP_SEQS=("${n_seqs[@]}")
+            fi
+        fi
+    fi
+
+    return 0
+}
+
+zb_ftp_print_catalog() {
+    local total="${#ZB_FTP_URLS[@]}"
+    if (( total == 0 )); then
+        zb_msg "No remote backup archives (.tar) found on FTP/SFTP server."
+        return 0
+    fi
+    printf '%-4s %-15s %-15s %-21s %-7s %-11s %s\n' "NO." "JOB" "TYPE" "CREATED (UTC)" "USERS" "SIZE" "REMOTE ARCHIVE"
+    printf '%s\n' "----------------------------------------------------------------------------------------------------------------------"
+    local i=0
+    while (( i < total )); do
+        local sz_txt="unknown"
+        local b="${ZB_FTP_BYTES[$i]:-0}"
+        if [[ "$b" =~ ^[0-9]+$ ]] && (( b > 0 )); then
+            sz_txt="$(zb_human_bytes "$b")"
+        fi
+        printf '%-4s %-15s %-15s %-21s %-7s %-11s %s\n' \
+            "[$((i + 1))]" \
+            "${ZB_FTP_JOBS[$i]}" \
+            "${ZB_FTP_TYPES[$i]}" \
+            "${ZB_FTP_DATES[$i]}" \
+            "${ZB_FTP_ACCOUNTS[$i]}" \
+            "$sz_txt" \
+            "${ZB_FTP_NAMES[$i]}"
+        i=$((i + 1))
+    done
+}
+
+# Resolve full chain of remote archive URLs (000_full -> ... -> selected target) before downloading
+zb_ftp_resolve_remote_chain() {
+    local sel_idx="$1"
+    local proto="${2:-ftp}"
+    local host="${3:-}"
+    local port="${4:-21}"
+    local user="${5:-}"
+    local pass="${6:-}"
+    local remote_dir="${7:-/}"
+    local ssl="${8:-no}"
+
+    ZB_FTP_RESOLVED_URLS=()
+    ZB_FTP_RESOLVED_MF_URLS=()
+    ZB_FTP_RESOLVED_NAMES=()
+    ZB_FTP_RESOLVED_BYTES=0
+    ZB_FTP_RESOLVED_CHAIN_ID=""
+
+    (( sel_idx >= 0 && sel_idx < ${#ZB_FTP_URLS[@]} )) || { zb_err "Invalid remote selection index."; return 1; }
+
+    local target_url="${ZB_FTP_URLS[$sel_idx]}"
+    local target_dir="${ZB_FTP_DIRS[$sel_idx]}"
+    local target_name="${ZB_FTP_NAMES[$sel_idx]}"
+    local target_mf="${ZB_FTP_MF_URLS[$sel_idx]:-}"
+    local target_rtype="${ZB_FTP_RAW_TYPES[$sel_idx]}"
+    local target_seq="${ZB_FTP_SEQS[$sel_idx]:-0}"
+    local target_chain="${ZB_FTP_CHAINS[$sel_idx]:-standalone}"
+
+    local mf_tmp=""
+    _zb_ftp_chain_cleanup() {
+        local rc=$?
+        trap - RETURN
+        [[ -n "${mf_tmp:-}" && -f "$mf_tmp" ]] && rm -f -- "$mf_tmp" 2>/dev/null || true
+        _zb_ftp_cleanup_ctx
+        return "$rc"
+    }
+    trap '_zb_ftp_chain_cleanup' RETURN
+
+    # Ensure target manifest is fetched if present and not yet read (e.g., list had >40 items)
+    if [[ -n "$target_mf" && "${ZB_FTP_ACCOUNTS[$sel_idx]}" == "?" ]]; then
+        _zb_ftp_prepare_ctx "$proto" "$host" "$port" "$user" "$pass" "$remote_dir" "$ssl" || return 1
+        mf_tmp="$(mktemp "$ZB_RUN_DIR/.ftp_cmf.XXXXXX")" || return 1
+        if _zb_ftp_fetch_manifest_at "$sel_idx" "$mf_tmp" >/dev/null 2>&1; then
+            target_rtype="${ZB_FTP_RAW_TYPES[$sel_idx]}"
+            target_seq="${ZB_FTP_SEQS[$sel_idx]:-0}"
+            target_chain="${ZB_FTP_CHAINS[$sel_idx]:-standalone}"
+        fi
+    fi
+
+    if [[ "$target_rtype" != "incr" ]]; then
+        ZB_FTP_RESOLVED_URLS=("$target_url")
+        ZB_FTP_RESOLVED_MF_URLS=("$target_mf")
+        ZB_FTP_RESOLVED_NAMES=("$target_name")
+        local b="${ZB_FTP_BYTES[$sel_idx]:-0}"
+        [[ "$b" =~ ^[0-9]+$ ]] && ZB_FTP_RESOLVED_BYTES="$b"
+        ZB_FTP_RESOLVED_CHAIN_ID="${target_chain}"
+        return 0
+    fi
+
+    [[ "$target_seq" =~ ^[0-9]+$ ]] || {
+        zb_err "Invalid sequence number in incremental archive '$target_name'."
+        return 1
+    }
+    local target_seq_num=$((10#$target_seq))
+
+    # Fetch manifests for all entries in the same remote directory if not yet fetched
+    local i=0 total="${#ZB_FTP_URLS[@]}"
+    local need_ctx=0
+    while (( i < total )); do
+        if [[ "${ZB_FTP_DIRS[$i]}" == "$target_dir" && -n "${ZB_FTP_MF_URLS[$i]:-}" && "${ZB_FTP_ACCOUNTS[$i]}" == "?" ]]; then
+            need_ctx=1
+            break
+        fi
+        i=$((i + 1))
+    done
+    if (( need_ctx == 1 )); then
+        if [[ -z "$ZB_FTP_CURL_CFG" ]]; then
+            _zb_ftp_prepare_ctx "$proto" "$host" "$port" "$user" "$pass" "$remote_dir" "$ssl" || return 1
+        fi
+        [[ -n "$mf_tmp" ]] || mf_tmp="$(mktemp "$ZB_RUN_DIR/.ftp_cmf.XXXXXX")" || return 1
+        i=0
+        while (( i < total )); do
+            if [[ "${ZB_FTP_DIRS[$i]}" == "$target_dir" && -n "${ZB_FTP_MF_URLS[$i]:-}" && "${ZB_FTP_ACCOUNTS[$i]}" == "?" ]]; then
+                _zb_ftp_fetch_manifest_at "$i" "$mf_tmp" >/dev/null 2>&1 || true
+            fi
+            i=$((i + 1))
+        done
+        target_chain="${ZB_FTP_CHAINS[$sel_idx]:-standalone}"
+    fi
+
+    # 1. Exact chain resolution via manifest chain_id + chain_seq
+    if [[ -n "$target_chain" && "$target_chain" != "standalone" ]]; then
+        local -A step_idx_by_seq=()
+        i=0
+        while (( i < total )); do
+            if [[ "${ZB_FTP_DIRS[$i]}" == "$target_dir" && "${ZB_FTP_CHAINS[$i]}" == "$target_chain" ]]; then
+                local s_raw="${ZB_FTP_SEQS[$i]:-}"
+                if [[ "$s_raw" =~ ^[0-9]+$ ]]; then
+                    local s_num=$((10#$s_raw))
+                    if (( s_num <= target_seq_num )); then
+                        step_idx_by_seq["$s_num"]="$i"
+                    fi
+                fi
+            fi
+            i=$((i + 1))
+        done
+
+        local exp=0 sum_b=0
+        while (( exp <= target_seq_num )); do
+            local hit_idx="${step_idx_by_seq[$exp]:-}"
+            if [[ -z "$hit_idx" ]]; then
+                zb_err "Incomplete remote incremental chain '$target_chain' on FTP: missing step #${exp} (required before ${target_name})."
+                return 1
+            fi
+            if (( exp == 0 )) && [[ "${ZB_FTP_RAW_TYPES[$hit_idx]}" == "incr" ]]; then
+                zb_err "Invalid base step #0 in chain '$target_chain': '${ZB_FTP_NAMES[$hit_idx]}' is not a Full snapshot."
+                return 1
+            fi
+            ZB_FTP_RESOLVED_URLS+=("${ZB_FTP_URLS[$hit_idx]}")
+            ZB_FTP_RESOLVED_MF_URLS+=("${ZB_FTP_MF_URLS[$hit_idx]}")
+            ZB_FTP_RESOLVED_NAMES+=("${ZB_FTP_NAMES[$hit_idx]}")
+            local sb="${ZB_FTP_BYTES[$hit_idx]:-0}"
+            [[ "$sb" =~ ^[0-9]+$ ]] && sum_b=$((sum_b + sb))
+            exp=$((exp + 1))
+        done
+        ZB_FTP_RESOLVED_BYTES="$sum_b"
+        ZB_FTP_RESOLVED_CHAIN_ID="$target_chain"
+        return 0
+    fi
+
+    # 2. Fallback chronological chain grouping (when remote .manifest files were omitted)
+    local -a dir_names=() sorted_names=()
+    i=0
+    while (( i < total )); do
+        [[ "${ZB_FTP_DIRS[$i]}" == "$target_dir" ]] && dir_names+=("${ZB_FTP_NAMES[$i]}")
+        i=$((i + 1))
+    done
+    local nm
+    while IFS= read -r nm; do
+        [[ -n "$nm" ]] && sorted_names+=("$nm")
+    done < <(printf '%s\n' "${dir_names[@]}" | zb_sort_backup_names_chronologically)
+
+    local t_pos=-1 s_pos=0
+    while (( s_pos < ${#sorted_names[@]} )); do
+        if [[ "${sorted_names[$s_pos]}" == "$target_name" ]]; then
+            t_pos="$s_pos"
+            break
+        fi
+        s_pos=$((s_pos + 1))
+    done
+    (( t_pos >= 0 )) || { zb_err "Cannot locate target '$target_name' in remote chain ordering."; return 1; }
+
+    local full_pos=-1 scan_pos="$t_pos"
+    while (( scan_pos >= 0 )); do
+        local s_nm="${sorted_names[$scan_pos]}"
+        if [[ "$s_nm" == full-* || "$s_nm" == backup-full-* || "$s_nm" == 000[_-]* ]]; then
+            full_pos="$scan_pos"
+            break
+        fi
+        scan_pos=$((scan_pos - 1))
+    done
+    (( full_pos >= 0 )) || { zb_err "Cannot find base Full snapshot before '$target_name' on FTP server."; return 1; }
+
+    local c_stem
+    c_stem="$(_zb_ftp_archive_stem "${sorted_names[$full_pos]}")"
+    ZB_FTP_RESOLVED_CHAIN_ID="$c_stem"
+    local step_k="$full_pos" expected_k=0 sum_b=0
+    while (( step_k <= t_pos )); do
+        local cur_nm="${sorted_names[$step_k]}"
+        local cur_seq=0
+        if [[ "$cur_nm" =~ ^([0-9]{3})[-_] ]]; then
+            cur_seq=$((10#${BASH_REMATCH[1]}))
+        fi
+        if (( cur_seq != expected_k )); then
+            zb_err "Broken incremental sequence on FTP before '$target_name': expected step #${expected_k}, found '${cur_nm}'."
+            return 1
+        fi
+        i=0
+        while (( i < total )); do
+            if [[ "${ZB_FTP_DIRS[$i]}" == "$target_dir" && "${ZB_FTP_NAMES[$i]}" == "$cur_nm" ]]; then
+                ZB_FTP_RESOLVED_URLS+=("${ZB_FTP_URLS[$i]}")
+                ZB_FTP_RESOLVED_MF_URLS+=("${ZB_FTP_MF_URLS[$i]}")
+                ZB_FTP_RESOLVED_NAMES+=("$cur_nm")
+                local sb="${ZB_FTP_BYTES[$i]:-0}"
+                [[ "$sb" =~ ^[0-9]+$ ]] && sum_b=$((sum_b + sb))
+                break
+            fi
+            i=$((i + 1))
+        done
+        expected_k=$((expected_k + 1))
+        step_k=$((step_k + 1))
+    done
+    ZB_FTP_RESOLVED_BYTES="$sum_b"
+    return 0
+}
+
+_zb_ftp_extract_archive_safe() {
+    local archive_file="$1"
+    local dest_dir="$2"
+    local archive_name="$3"
+
+    local -a list_args=(-tf) extract_args=(-xf)
+    if [[ "$archive_name" == *.tar.gz || "$archive_name" == *.tgz ]]; then
+        list_args=(-tzf)
+        extract_args=(-xzf)
+    fi
+
+    local list_out=""
+    list_out="$(tar "${list_args[@]}" "$archive_file" 2>/dev/null)" || {
+        zb_err "Corrupted or unreadable tar archive downloaded from FTP: $archive_name"
+        return 1
+    }
+
+    local bad_entry=""
+    bad_entry="$(printf '%s\n' "$list_out" | awk '
+        /^\// { print; exit }
+        /(^|\/)\.\.(\/|$)/ { print; exit }
+    ')"
+    if [[ -n "$bad_entry" ]]; then
+        zb_err "Unsafe path traversal entry inside FTP archive '$archive_name': $bad_entry"
+        return 1
+    fi
+
+    tar "${extract_args[@]}" "$archive_file" -C "$dest_dir" || {
+        zb_err "Failed extracting archive '$archive_name' into '$dest_dir'."
+        return 1
+    }
+    return 0
+}
+
+zb_ftp_download_restore_stage() {
+    local stage_base="$1"
+    local proto="${2:-ftp}"
+    local host="${3:-}"
+    local port="${4:-21}"
+    local user="${5:-}"
+    local pass="${6:-}"
+    local remote_dir="${7:-/}"
+    local ssl="${8:-no}"
+
+    ZB_FTP_STAGE_RUN_DIR=""
+    ZB_FTP_STAGE_TARGET_SNAP=""
+
+    (( ${#ZB_FTP_RESOLVED_URLS[@]} > 0 )) || { zb_err "No resolved remote archive(s) to download."; return 1; }
+
+    stage_base="$(zb_normalize_dir_input "$stage_base")"
+    zb_valid_safe_path "$stage_base" || { zb_err "Invalid local staging directory: $stage_base"; return 1; }
+    zb_check_no_symlinks "$stage_base" || return 1
+    zb_mkdir_secure "$stage_base" || return 1
+    [[ -w "$stage_base" ]] || { zb_err "Staging directory is not writable by '$(id -un)': $stage_base"; return 1; }
+    zb_check_disk_space "$stage_base" "$DISK_WARN_PERCENT" "$DISK_MIN_FREE_MB" || return 1
+
+    if [[ "${ZB_FTP_RESOLVED_BYTES:-0}" =~ ^[0-9]+$ ]] && (( ZB_FTP_RESOLVED_BYTES > 0 )); then
+        local avail_kb=0 need_kb=0
+        avail_kb="$(df -Pk -- "$stage_base" 2>/dev/null | awk 'NR==2 {print $4}')"
+        need_kb=$(( ZB_FTP_RESOLVED_BYTES / 1024 ))
+        if [[ "$avail_kb" =~ ^[0-9]+$ ]] && (( avail_kb > 0 && avail_kb < need_kb )); then
+            zb_err "Insufficient disk space in '$stage_base': available $(zb_human_bytes $((avail_kb * 1024))), backup requires at least $(zb_human_bytes "$ZB_FTP_RESOLVED_BYTES")."
+            return 1
+        fi
+    fi
+
+    local pending_stage="" tmp_arch=""
+    pending_stage="$stage_base/.pending.ftp_restore.$$.$(date +%H%M%S)"
+    _zb_ftp_dl_cleanup() {
+        local rc=$?
+        trap - RETURN
+        [[ -n "${tmp_arch:-}" && -f "$tmp_arch" ]] && rm -f -- "$tmp_arch" 2>/dev/null || true
+        if (( rc != 0 )) && [[ -n "${pending_stage:-}" && -d "$pending_stage" && ! -L "$pending_stage" ]]; then
+            rm -rf -- "$pending_stage" 2>/dev/null || true
+        fi
+        _zb_ftp_cleanup_ctx
+        return "$rc"
+    }
+    trap '_zb_ftp_dl_cleanup' RETURN
+
+    zb_mkdir_secure "$pending_stage" || return 1
+    _zb_ftp_prepare_ctx "$proto" "$host" "$port" "$user" "$pass" "$remote_dir" "$ssl" || return 1
+
+    local count="${#ZB_FTP_RESOLVED_URLS[@]}"
+    local chain_safe_id="${ZB_FTP_RESOLVED_CHAIN_ID:-chain}"
+    chain_safe_id="${chain_safe_id//\//_}"
+    chain_safe_id="${chain_safe_id//../_}"
+
+    local i=0 last_step_dir=""
+    while (( i < count )); do
+        local u="${ZB_FTP_RESOLVED_URLS[$i]}"
+        local mfu="${ZB_FTP_RESOLVED_MF_URLS[$i]:-}"
+        local aname="${ZB_FTP_RESOLVED_NAMES[$i]}"
+        local stem
+        stem="$(_zb_ftp_archive_stem "$aname")"
+
+        local step_rel="$stem"
+        if (( count > 1 )); then
+            step_rel="chain-${chain_safe_id}/${stem}"
+        fi
+        local step_dest="${pending_stage}/${step_rel}"
+        zb_mkdir_secure "$step_dest" || return 1
+
+        tmp_arch="${pending_stage}/.dl_${aname}"
+        zb_info "Downloading [$((i + 1))/${count}] ${aname} from ${ZB_FTP_EFF_PROTO}://${host}:${ZB_FTP_EFF_PORT}..."
+        local dl_err="" dl_rc=0
+        dl_err="$(curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 14400 -o "$tmp_arch" "$u" 2>&1)" || dl_rc=$?
+        if (( dl_rc != 0 )) || [[ ! -s "$tmp_arch" ]]; then
+            zb_err "Failed downloading '${aname}' (curl exit=$dl_rc): ${dl_err:-empty file}"
+            return 1
+        fi
+
+        zb_info "Extracting '${aname}' into staging directory..."
+        _zb_ftp_extract_archive_safe "$tmp_arch" "$step_dest" "$aname" || return 1
+        rm -f -- "$tmp_arch"
+        tmp_arch=""
+
+        # Unwrap single top-level subfolder if archive wasn't created with `-C dir .`
+        if [[ ! -f "$step_dest/manifest" && ! -f "$step_dest/accounts/active_accounts.txt" ]]; then
+            local -a subdirs=()
+            local sd
+            shopt -s nullglob
+            for sd in "$step_dest"/*; do
+                [[ -d "$sd" && ! -L "$sd" ]] && subdirs+=("$sd")
+            done
+            shopt -u nullglob
+            if (( ${#subdirs[@]} == 1 )) && [[ -f "${subdirs[0]}/manifest" || -f "${subdirs[0]}/accounts/active_accounts.txt" ]]; then
+                local inner="${subdirs[0]}" item
+                shopt -s nullglob dotglob
+                for item in "$inner"/*; do
+                    local ibase="${item##*/}"
+                    [[ "$ibase" == "." || "$ibase" == ".." ]] && continue
+                    mv -- "$item" "$step_dest/"
+                done
+                shopt -u nullglob dotglob
+                rmdir -- "$inner" 2>/dev/null || true
+            fi
+        fi
+
+        if [[ ! -f "$step_dest/manifest" && -n "$mfu" ]]; then
+            curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 20 -o "$step_dest/manifest" "$mfu" >/dev/null 2>&1 || rm -f -- "$step_dest/manifest"
+            [[ -f "$step_dest/manifest" ]] && chmod 600 "$step_dest/manifest"
+        fi
+
+        if [[ ! -f "$step_dest/manifest" && ! -f "$step_dest/accounts/active_accounts.txt" ]]; then
+            zb_err "Downloaded archive '$aname' does not contain a valid Zimbra backup snapshot (missing manifest and accounts/active_accounts.txt)."
+            return 1
+        fi
+
+        last_step_dir="$step_rel"
+        i=$((i + 1))
+    done
+
+    local final_stage="$stage_base/ftp-restore-$(date +%Y%m%d_%H%M%S)"
+    final_stage="$(zb_unique_path "$final_stage")"
+    mv -- "$pending_stage" "$final_stage" || return 1
+    pending_stage=""
+
+    ZB_FTP_STAGE_RUN_DIR="$final_stage"
+    ZB_FTP_STAGE_TARGET_SNAP="${final_stage}/${last_step_dir}"
+    return 0
 }

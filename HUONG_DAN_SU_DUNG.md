@@ -1,6 +1,6 @@
-# TÀI LIỆU HƯỚNG DẪN SỬ DỤNG CHI TIẾT `zimbra-backup` (v0.3.27)
+# TÀI LIỆU HƯỚNG DẪN SỬ DỤNG CHI TIẾT `zimbra-backup` (v0.3.28)
 
-Tài liệu này hướng dẫn **toàn diện từng bước, từng màn hình Menu TUI và từng câu lệnh CLI kèm ví dụ thực tế** cho bộ công cụ sao lưu & khôi phục hợp nhất **`zimbra-backup` v0.3.27** trên máy chủ **Zimbra Collaboration Open Source Edition (8.8.15, 9, 10)** chạy **CentOS / RHEL / AlmaLinux / Rocky Linux 7, 8, 9** và **Ubuntu 18.04, 20.04, 22.04 LTS**.
+Tài liệu này hướng dẫn **toàn diện từng bước, từng màn hình Menu TUI và từng câu lệnh CLI kèm ví dụ thực tế** cho bộ công cụ sao lưu & khôi phục hợp nhất **`zimbra-backup` v0.3.28** trên máy chủ **Zimbra Collaboration Open Source Edition (8.8.15, 9, 10)** chạy **CentOS / RHEL / AlmaLinux / Rocky Linux 7, 8, 9** và **Ubuntu 18.04, 20.04, 22.04 LTS**.
 
 ---
 
@@ -20,12 +20,13 @@ Tài liệu này hướng dẫn **toàn diện từng bước, từng màn hình
    - [Khởi động & Màn hình Main Menu](#khởi-động--màn-hình-main-menu)
    - [Menu 1: Jobs & Crontab Schedule (Quản lý Job & Lịch tự động)](#menu-1-jobs--crontab-schedule-quản-lý-job--lịch-tự-động)
    - [Menu 2: Run Backup Now (Chạy sao lưu thủ công tức thời)](#menu-2-run-backup-now-chạy-sao-lưu-thủ-công-tức-thời)
-   - [Menu 3: Restore from Backup Job (Khôi phục từ Job đã cấu hình)](#menu-3-restore-from-backup-job-khôi-phục-từ-job-đã-cấu-hình)
-   - [Menu 4: Restore from Custom Dir (Khôi phục từ ổ cứng ngoài / NAS / bản cũ)](#menu-4-restore-from-custom-dir-khôi-phục-từ-ổ-cứng-ngoài--nas--bản-cũ)
-   - [Menu 5: Backup Catalog & Verify (Tra cứu User, Kiểm tra SHA-256 & Dọn rác)](#menu-5-backup-catalog--verify-tra-cứu-user-kiểm-tra-sha-256--dọn-rác)
-   - [Menu 6: Global Settings & Alerts (Cấu hình chung, Giới hạn đĩa & Cảnh báo)](#menu-6-global-settings--alerts-cấu-hình-chung-giới-hạn-đĩa--cảnh-báo)
-   - [Menu 7: View Logs (Xem nhật ký thực thi)](#menu-7-view-logs-xem-nhật-ký-thực-thi)
-   - [Menu 8: Check for Updates (Kiểm tra & Cập nhật phiên bản)](#menu-8-check-for-updates-kiểm-tra--cập-nhật-phiên-bản)
+   - [Menu 3: Restore Backup (Job/Acct) (Khôi phục từ Job & Account lẻ)](#menu-3-restore-backup-jobacct-khôi-phục-từ-job--account-lẻ)
+   - [Menu 4: Restore from Disk (Chọn thư mục trên đĩa để Restore Full hoặc Account)](#menu-4-restore-from-disk-chọn-thư-mục-trên-đĩa-để-restore-full-hoặc-account)
+   - [Menu 5: Restore from FTP / SFTP (Tải & Khôi phục từ máy chủ FTP/SFTP)](#menu-5-restore-from-ftp--sftp-tải--khôi-phục-từ-máy-chủ-ftpsftp)
+   - [Menu 6: Backup Catalog & Verify (Tra cứu User, Kiểm tra SHA-256 & Dọn rác)](#menu-6-backup-catalog--verify-tra-cứu-user-kiểm-tra-sha-256--dọn-rác)
+   - [Menu 7: Global Settings & Alerts (Cấu hình chung, Giới hạn đĩa & Cảnh báo)](#menu-7-global-settings--alerts-cấu-hình-chung-giới-hạn-đĩa--cảnh-báo)
+   - [Menu 8: View Logs (Xem nhật ký thực thi)](#menu-8-view-logs-xem-nhật-ký-thực-thi)
+   - [Menu 9: Check for Updates (Kiểm tra & Cập nhật phiên bản)](#menu-9-check-for-updates-kiểm-tra--cập-nhật-phiên-bản)
 4. [Cẩm nang toàn bộ câu lệnh CLI (`zimbra-backup <lệnh>`) & Ví dụ](#4-cẩm-nang-toàn-bộ-câu-lệnh-cli-zimbra-backup-lệnh--ví-dụ)
    - [4.1. Lệnh `init` — Khởi tạo cấu hình hệ thống](#41-lệnh-init--khởi-tạo-cấu-hình-hệ-thống)
    - [4.2. Lệnh `job` — CRUD Job, chỉnh sửa lịch & kích hoạt](#42-lệnh-job--crud-job-chỉnh-sửa-lịch--kích-hoạt)
@@ -217,7 +218,7 @@ Từ phiên bản **v0.3.18**, bạn có thể kiểm tra và cập nhật `zimb
 
 **Cách 1 — Qua Menu TUI:**
 1. Mở giao diện bằng quyền `root` (`sudo zimbra-backup` hoặc `zimbra-backup`).
-2. Chọn **`8) Check for Updates`**.
+2. Chọn **`9) Check for Updates`**.
 3. Công cụ so sánh phiên bản đang cài với bản mới nhất trên GitHub Releases:
    - Nếu đã mới nhất: thông báo và quay lại menu.
    - Nếu có bản mới: hiển thị phiên bản hiện tại, phiên bản mới, link release và hỏi `Update to <version> now? [y/N]:` (mặc định **No** — bấm Enter hoặc `n` để hủy).
@@ -278,22 +279,24 @@ Hệ thống tự khởi tạo cấu hình chuẩn trong nền (thư mục mặc
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.21) - mail.hdll.vn
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.28) - mail.hdll.vn
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
 ------------------------------------------------------------
   1) Jobs & Crontab Schedule   (Create, Edit, Enable/Disable, Delete)
   2) Run Backup Now            (Run Job, Force Full, Single Account)
-  3) Restore from Backup Job   (Select Configured Job -> Snapshot)
-  4) Restore from Custom Dir   (Configure / Scan Other Directory)
-  5) Backup Catalog & Verify   (Job Snapshots, Search Users, SHA-256)
-  6) Global Settings & Alerts  (Storage Paths, Disk Limits, Telegram, Email)
-  7) View Logs
-  8) Check for Updates         (Compare with latest GitHub release)
+  3) Restore Backup (Job/Acct) (Configured Jobs or Restore Account)
+  4) Restore from Disk         (Select Directory: Restore Full or Account)
+  5) Restore from FTP / SFTP   (Download & Restore from Remote Server)
+  6) Backup Catalog & Verify   (Job Snapshots, Search Users, SHA-256)
+  7) Global Settings & Alerts  (Storage Paths, Disk Limits, Telegram)
+  8) View Logs
+  9) Check for Updates         (Compare with latest GitHub release)
+ 10) System Health Check       (Read-only safety & SSL/disk doctor)
   0) Exit
 ============================================================
-Select [0-8]:
+Select [0-10]:
 ```
 
 ---
@@ -367,15 +370,15 @@ Bấm phím **`2`** từ Main Menu khi muốn sao lưu ngay mà không cần đ�
 
 ---
 
-### Menu 3: Restore from Backup Job (Khôi phục từ Job đã cấu hình)
+### Menu 3: Restore Backup (Job/Acct) (Khôi phục từ Job & Account lẻ)
 
-Bấm phím **`3`** để khôi phục dữ liệu từ các Job sao lưu đã có:
-1. **Bước 1**: Chọn Job sao lưu cần khôi phục -> Hệ thống liệt kê danh sách snapshot với mã băm SHA-256.
+Bấm phím **`3`** để khôi phục dữ liệu từ các Job sao lưu đã có hoặc mục **`<N>) Restore Account`** (`/home/backup/account`):
+1. **Bước 1**: Chọn Job sao lưu hoặc `<N>) Restore Account` -> Hệ thống liệt kê danh sách snapshot với mã băm SHA-256.
 2. **Bước 2**: Chọn Snapshot cần lấy (ví dụ số `1` là bản mới nhất).
-3. **Bước 3**: Chọn Phạm vi khôi phục:
-   - `1` — **Toàn bộ máy chủ (`Full server`)**: Khôi phục tất cả tài khoản, domain, cấu hình.
-   - `2` — **Theo Tên miền (`Domain`)**: Khôi phục các user thuộc domain `hdll.vn`.
-   - `3` — **Danh sách User cụ thể (`Specific users`)**: Tra cứu và chọn chính xác 1 hoặc nhiều tài khoản.
+3. **Bước 3**: Chọn Phạm vi khôi phục (nếu snapshot chỉ có 1 tài khoản sẽ tự chọn tài khoản đó luôn):
+   - `1` — **Restore Full**: Khôi phục tất cả tài khoản, domain, cấu hình.
+   - `2` — **Restore Account(s)**: Tìm theo từ khóa, tick số hoặc dải số (`1,3,5` hoặc `1-3`) đúng những tài khoản cần khôi phục.
+   - `3` — **Restore Domain(s)**: Khôi phục các user thuộc domain chỉ định.
 4. **Bước 4**: Chọn Thành phần: Cả LDAP + Mailbox, hoặc chỉ Mailbox, hoặc chỉ cấu hình LDAP.
 5. **Bước 5**: Chọn Chế độ giải quyết xung đột:
    - `skip` *(mặc định)*: Chỉ nạp thêm thư còn thiếu, không ghi đè thư đã có.
@@ -386,16 +389,26 @@ Bấm phím **`3`** để khôi phục dữ liệu từ các Job sao lưu đã c
 
 ---
 
-### Menu 4: Restore from Custom Dir (Khôi phục từ ổ cứng ngoài / NAS / bản cũ)
+### Menu 4: Restore from Disk (Chọn thư mục trên đĩa để Restore Full hoặc Account)
 
-Bấm phím **`4`** khi bạn gắn ổ cứng di động, mount thư mục NFS (`/mnt/nas`), hoặc muốn khôi phục từ thư mục backup cũ của script `auto_full_backup.sh`:
-- Hệ thống hỗ trợ **quét đệ quy thông minh**: Dù bạn chỉ nhập `/backup`, hệ thống sẽ tự động tìm thấy các thư mục con chứa bản sao lưu hợp lệ và hiển thị danh sách cho bạn chọn.
+Bấm phím **`4`** khi muốn khôi phục từ bất kỳ thư mục nào trên đĩa cứng, ổ cứng gắn ngoài, mount NFS (`/mnt/nas`), bản sao lưu 1 tài khoản hoặc thư mục cũ của script `auto_full_backup.sh`:
+- Nhập thẳng đường dẫn thư mục chứa bản backup (mặc định gợi ý `CUSTOM_RESTORE_DIR` hoặc `DEFAULT_BACKUP_DIR`).
+- Hệ thống tự động **quét đệ quy** tìm mọi snapshot bên trong -> chọn snapshot -> chọn **1) Restore Full** hoặc **2) Restore Account(s)** (hoặc tự chọn luôn nếu bản backup chỉ có 1 tài khoản) -> chọn chế độ nạp & Dry-run/Live.
 
 ---
 
-### Menu 5: Backup Catalog & Verify (Tra cứu User, Kiểm tra SHA-256 & Dọn rác)
+### Menu 5: Restore from FTP / SFTP (Tải & Khôi phục từ máy chủ FTP/SFTP)
 
-Bấm phím **`5`**:
+Bấm phím **`5`** để khôi phục trực tiếp bản sao lưu từ máy chủ FTP/FTPS/SFTP:
+1. Chọn cấu hình FTP toàn cục, FTP của Job có sẵn, hoặc chọn **nhập thông tin server FTP/SFTP mới** trực tiếp.
+2. Duyệt danh sách file `.tar` & `.manifest` trên FTP (`full/`, `incremental/`, `account/`) -> chọn bản cần restore (nếu chọn bản incremental, tool tự kiểm tra đủ chuỗi từ `000_full` trước khi tải).
+3. Tải về thư mục staging an toàn trên disk (tự kiểm tra dung lượng đĩa và giải nén an toàn) -> chọn **Restore Full** hoặc **Restore Account(s)** -> tự dọn sạch thư mục tạm sau khi xong (hoặc giữ lại nếu bạn chọn `y`).
+
+---
+
+### Menu 6: Backup Catalog & Verify (Tra cứu User, Kiểm tra SHA-256 & Dọn rác)
+
+Bấm phím **`6`**:
 - **Mục 1 & 2**: Liệt kê bản backup theo Job hoặc theo đường dẫn ngoài.
 - **Mục 3 (`Inspect snapshot & search accounts`)**: Tìm kiếm tài khoản trong bản backup, xem dung lượng hộp thư của từng người.
 - **Mục 4 (`Verify SHA-256 integrity`)**: Đối chiếu mã băm SHA-256 của toàn bộ chuỗi snapshot để phát hiện sớm lỗi ổ đĩa hỏng bit.
@@ -403,13 +416,13 @@ Bấm phím **`5`**:
 
 ---
 
-### Menu 6: Global Settings & Alerts (Cấu hình chung, Giới hạn đĩa & Cảnh báo)
+### Menu 7: Global Settings & Alerts (Cấu hình chung, Giới hạn đĩa & Cảnh báo)
 
-Bấm phím **`6`**:
+Bấm phím **`7`**:
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.21) - mail.hdll.vn
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.28) - mail.hdll.vn
   >> GLOBAL SETTINGS & ALERTS
 ============================================================
   1) Default job backup dir   : /home/backup
@@ -451,15 +464,15 @@ Select [0-9]:
 
 ---
 
-### Menu 7: View Logs (Xem nhật ký thực thi)
+### Menu 8: View Logs (Xem nhật ký thực thi)
 
-Bấm phím **`7`**: Liệt kê 15 file log gần nhất. Bạn chỉ cần gõ số thứ tự (ví dụ `1`) để đọc ngay 100 dòng nhật ký mới nhất mà không cần thoát ra gõ lệnh terminal.
+Bấm phím **`8`**: Liệt kê 15 file log gần nhất. Bạn chỉ cần gõ số thứ tự (ví dụ `1`) để đọc ngay 100 dòng nhật ký mới nhất mà không cần thoát ra gõ lệnh terminal.
 
 ---
 
-### Menu 8: Check for Updates (Kiểm tra & Cập nhật phiên bản)
+### Menu 9: Check for Updates (Kiểm tra & Cập nhật phiên bản)
 
-Bấm phím **`8`**: Đối chiếu phiên bản đang cài với bản mới nhất trên GitHub Releases (`0xAndyNew/Backup-Zimbra`):
+Bấm phím **`9`**: Đối chiếu phiên bản đang cài với bản mới nhất trên GitHub Releases (`0xAndyNew/Backup-Zimbra`):
 - Nếu đang ở bản mới nhất: hiển thị thông báo và quay lại Main Menu.
 - Nếu có bản mới hơn: hiển thị `Installed version`, `Latest version`, link ghi chú phát hành và hỏi `Update to <version> now? [y/N]:` (chọn `n` hoặc Enter để hủy; chọn `y` để tiến trình `root` supervisor tự động xác minh SHA-256, cài bản mới và mở lại giao diện phiên bản mới).
 - Nếu bạn mở menu bằng `su - zimbra` (không qua `root`), công cụ sẽ hiển thị hướng dẫn chạy `sudo zimbra-backup update` hoặc `zimbra-backup update` với quyền `root`.
@@ -857,16 +870,16 @@ Hệ thống tự động nhận diện định dạng LDIF legacy, trích xuấ
    - **Kênh Telegram Bot:**
      - Bot Token được cấp từ `@BotFather`, Chat ID cá nhân là số dương, Chat ID của Group/Channel luôn là số âm bắt đầu bằng `-100...` (ví dụ: `-1002416073803`).
      - **Nguyên nhân phổ biến nhất không nhận được tin nhắn:** Bot **chưa được thêm (Add) vào Group/Channel** hoặc chưa được phân quyền **Administrator** (quyền *Send Messages* / *Post Messages*).
-     - **Cách kiểm tra:** Chạy `zimbra-backup notify test-telegram` hoặc vào Menu 6 bấm phím `8`. Hệ thống sẽ in ra thông báo lỗi chi tiết từ Telegram API nếu Bot bị chặn hoặc chưa vào nhóm.
+     - **Cách kiểm tra:** Chạy `zimbra-backup notify test-telegram` hoặc vào Menu 7 bấm phím `8`. Hệ thống sẽ in ra thông báo lỗi chi tiết từ Telegram API nếu Bot bị chặn hoặc chưa vào nhóm.
    - **Kênh Email Alerts:**
      - Thiết lập địa chỉ nhận thư tại `EMAIL_ALERT_TO` và chọn mức cảnh báo (`all` - gửi mọi kết quả dù thành công hay thất bại; hoặc `failure` - chỉ gửi khi có cảnh báo/lỗi sao lưu).
      - **Gửi thông báo tới nhiều email nhận:** Bạn có thể điền nhiều email phân tách nhau bằng dấu phẩy `,` (ví dụ: `admin@company.com, it-ops@company.com, monitoring@company.com`). Hệ thống sẽ tự động chuẩn hóa dấu chấm phẩy `;` sang dấu phẩy `,` và xác thực từng địa chỉ email theo chuẩn RFC trước khi lưu cấu hình.
      - **Lưu ý về cơ chế gửi mail thông báo sau khi chạy Job sao lưu:**
        - Lệnh gửi thử `zimbra-backup notify test-email` luôn gửi email kiểm tra trực tiếp tới danh sách người nhận để xác nhận tính năng gửi thư của Postfix hoạt động.
-       - Các Job sao lưu định kỳ sẽ kiểm tra `EMAIL_ALERT_LEVEL`: Nếu bạn để `failure` (mặc định), khi Job sao lưu thành công hoàn toàn (`[OK]`), hệ thống sẽ **chủ động không gửi email** để tránh làm đầy hộp thư quản trị viên. Nếu muốn nhận email sau mỗi lần sao lưu thành công, bạn chỉ cần đổi `EMAIL_ALERT_LEVEL=all` trong cài đặt (Menu TUI mục 6 hoặc lệnh `zimbra-backup init --email-level all`).
+       - Các Job sao lưu định kỳ sẽ kiểm tra `EMAIL_ALERT_LEVEL`: Nếu bạn để `failure` (mặc định), khi Job sao lưu thành công hoàn toàn (`[OK]`), hệ thống sẽ **chủ động không gửi email** để tránh làm đầy hộp thư quản trị viên. Nếu muốn nhận email sau mỗi lần sao lưu thành công, bạn chỉ cần đổi `EMAIL_ALERT_LEVEL=all` trong cài đặt (Menu TUI mục 7 hoặc lệnh `zimbra-backup init --email-level all`).
      - **Lưu ý về Server Label (Alerts):** Nếu bạn đặt Server Label là địa chỉ IP thô (ví dụ: `1.55.212.58`), hệ thống mail bên ngoài (như FPT, Google, Microsoft 365) hoặc chính Postfix của Zimbra có thể từ chối nhận (reject) do vi phạm chuẩn RFC (địa chỉ người gửi không được dùng IP thuần `@1.55.212.58`).
      - **Cơ chế tối ưu địa chỉ người gửi:** Tiêu đề `From:` sẽ tự động sử dụng FQDN/domain hợp lệ của máy chủ (`zmhostname` hoặc `hostname -f`), trong khi nhãn IP vẫn được hiển thị rõ ràng trong tiêu đề và nội dung email thông báo để bạn dễ dàng nhận diện máy chủ.
-     - **Cách kiểm tra:** Chạy `zimbra-backup notify test-email` hoặc vào Menu 6 bấm phím `9`. Nếu không nhận được thư, kiểm tra hàng đợi Postfix bằng lệnh `mailq` hoặc xem log `/var/log/zimbra.log`.
+     - **Cách kiểm tra:** Chạy `zimbra-backup notify test-email` hoặc vào Menu 7 bấm phím `9`. Nếu không nhận được thư, kiểm tra hàng đợi Postfix bằng lệnh `mailq` hoặc xem log `/var/log/zimbra.log`.
 
 ---
 

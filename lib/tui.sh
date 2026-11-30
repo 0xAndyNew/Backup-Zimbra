@@ -734,9 +734,20 @@ zb_tui_select_live_users() {
     fi
 
     zb_msg "Found ${#all_live[@]} live account(s) on Zimbra server."
+    _zb_tui_pick_accounts_from_list "" "${all_live[@]}"
+}
+
+# Shared interactive account picker across a candidate email array ($1: snapshot dir for size labels, or "" for live list)
+_zb_tui_pick_accounts_from_list() {
+    local size_snap_dir="${1:-}"
+    shift
+    local -a candidates=("$@")
+    ZB_PICKED_USERS_CSV=""
+    (( ${#candidates[@]} > 0 )) || return 1
+
     while true; do
         local kw=""
-        kw="$(zb_tui_prompt_default "Filter accounts by keyword/domain (Enter = list all, email(s), or '0' to cancel)" "")"
+        kw="$(zb_tui_prompt_default "Filter accounts by keyword/domain (Enter = list all, email(s), or '0' to cancel)" "")" || return 1
         if [[ "$kw" == "0" || "${kw,,}" == "q" ]]; then
             return 1
         fi
@@ -746,7 +757,7 @@ zb_tui_select_live_users() {
             local -a direct_toks=() direct_ok=()
             local d_tok all_direct_valid=1
             IFS=',' read -r -a direct_toks <<< "$kw"
-            for d_tok in "${direct_toks[@]}"; do
+            for d_tok in "${direct_toks[@]+"${direct_toks[@]}"}"; do
                 d_tok="$(zb_trim "$d_tok")"
                 [[ -n "$d_tok" ]] || continue
                 if zb_valid_email "$d_tok"; then
@@ -768,32 +779,46 @@ zb_tui_select_live_users() {
 
         local -a matched=()
         local u
-        for u in "${all_live[@]}"; do
+        for u in "${candidates[@]}"; do
             if [[ -z "$kw" || "${u,,}" == *"${kw,,}"* ]]; then
                 matched+=("$u")
             fi
         done
 
         if (( ${#matched[@]} == 0 )); then
-            zb_warn "No live accounts matched keyword '$kw'. Try another keyword or press Enter to list all."
+            zb_warn "No accounts matched keyword '$kw'. Try another keyword or press Enter to list all."
             continue
         fi
 
         zb_msg "------------------------------------------------------------"
         local i=0
         while (( i < ${#matched[@]} )); do
-            printf '  %4d) %s\n' "$((i + 1))" "${matched[$i]}"
+            local mail="${matched[$i]}"
+            if [[ -n "$size_snap_dir" ]]; then
+                local sz_lbl=""
+                if [[ -f "$size_snap_dir/mailboxes/${mail}.tgz" ]]; then
+                    local b
+                    b="$({ wc -c < "$size_snap_dir/mailboxes/${mail}.tgz" 2>/dev/null || printf '0'; } | awk '{print $1}')"
+                    [[ "$b" =~ ^[0-9]+$ ]] || b=0
+                    sz_lbl="($(zb_human_bytes "$b"))"
+                elif [[ -f "$size_snap_dir/mailboxes/${mail}.empty" ]]; then
+                    sz_lbl="(unchanged delta)"
+                fi
+                printf '  %4d) %-42s %s\n' "$((i + 1))" "$mail" "$sz_lbl"
+            else
+                printf '  %4d) %s\n' "$((i + 1))" "$mail"
+            fi
             i=$((i + 1))
         done
         zb_msg "------------------------------------------------------------"
         if [[ -n "$kw" ]]; then
-            zb_msg "Showing ${#matched[@]}/${#all_live[@]} account(s) matching '${kw}'."
+            zb_msg "Showing ${#matched[@]}/${#candidates[@]} account(s) matching '${kw}'."
         else
-            zb_msg "Showing all ${#matched[@]} live account(s)."
+            zb_msg "Showing all ${#matched[@]} account(s)."
         fi
 
         local raw_sel=""
-        raw_sel="$(zb_tui_prompt_default "Enter number(s) (e.g. 1,3,5 or 1-3), 'r' to re-filter, or email(s) (0 to cancel)" "0")"
+        raw_sel="$(zb_tui_prompt_default "Enter number(s) (e.g. 1,3,5 or 1-3), 'r' to re-filter, or email(s) (0 to cancel)" "0")" || return 1
         if [[ "$raw_sel" == "0" || -z "$raw_sel" ]]; then
             return 1
         fi
@@ -805,7 +830,7 @@ zb_tui_select_live_users() {
         local -A seen_pick=()
         local tok r_lo r_hi r_cur pick_em
         IFS=',' read -r -a toks <<< "$raw_sel"
-        for tok in "${toks[@]}"; do
+        for tok in "${toks[@]+"${toks[@]}"}"; do
             tok="$(zb_trim "$tok")"
             [[ -n "$tok" ]] || continue
             if [[ "$tok" =~ ^([0-9]+)-([0-9]+)$ ]]; then
@@ -924,7 +949,7 @@ zb_tui_run_backup_menu() {
             if [[ "$tip_dir" == "${DEFAULT_BACKUP_DIR%/}/account" || "$tip_dir" == "$DEFAULT_BACKUP_DIR" ]]; then
                 zb_info "Tip: Use Menu 3 -> 'Restore Account' to restore this account backup directly."
             else
-                zb_info "Tip: Use Menu 4 (Restore from Custom Dir -> $tip_dir) to restore this account backup."
+                zb_info "Tip: Use Menu 4 (Restore from Disk -> $tip_dir) to restore this account backup."
             fi
             zb_pause
             ;;
@@ -932,93 +957,34 @@ zb_tui_run_backup_menu() {
     esac
 }
 
-# Interactive account picker within a backup snapshot (supports keyword search, numbers, or emails)
+# Interactive account picker within a backup snapshot (supports keyword search, numbers/ranges, or emails)
 zb_tui_select_users_from_snapshot() {
     local snap_dir="$1"
     ZB_PICKED_USERS_CSV=""
     local acc_file="$snap_dir/accounts/active_accounts.txt"
     [[ -f "$acc_file" ]] || { zb_err "Snapshot does not contain accounts/active_accounts.txt"; return 1; }
 
-    local kw
-    kw="$(zb_tui_prompt_default "Filter accounts by keyword/domain (press Enter to list all)" "")"
-
-    local -a matched=()
-    local u
+    local -a snap_accs=()
+    local u=""
     while IFS= read -r u; do
-        [[ -n "$u" ]] || continue
-        if [[ -z "$kw" || "${u,,}" == *"${kw,,}"* ]]; then
-            matched+=("$u")
-        fi
+        u="$(zb_trim "$u")"
+        [[ -n "$u" ]] && snap_accs+=("$u")
     done < "$acc_file"
 
-    if (( ${#matched[@]} == 0 )); then
-        zb_warn "No accounts matched keyword '$kw'."
+    if (( ${#snap_accs[@]} == 0 )); then
+        zb_warn "Snapshot contains no accounts in active_accounts.txt."
         return 1
     fi
 
-    zb_msg "------------------------------------------------------------"
-    local i=0
-    while (( i < ${#matched[@]} )); do
-        local mail="${matched[$i]}"
-        local sz_lbl=""
-        if [[ -f "$snap_dir/mailboxes/${mail}.tgz" ]]; then
-            local b
-            b="$({ wc -c < "$snap_dir/mailboxes/${mail}.tgz" 2>/dev/null || printf '0'; } | awk '{print $1}')"
-            [[ "$b" =~ ^[0-9]+$ ]] || b=0
-            sz_lbl="($(zb_human_bytes "$b"))"
-        fi
-        printf '  %4d) %-42s %s\n' "$((i + 1))" "$mail" "$sz_lbl"
-        i=$((i + 1))
-    done
-    zb_msg "------------------------------------------------------------"
-    local raw_sel
-    raw_sel="$(zb_tui_prompt_default "Enter number(s) (e.g. 1,3,5) or email(s) (0 to cancel)" "0")"
-    [[ "$raw_sel" == "0" || -z "$raw_sel" ]] && return 1
-
-    local -a chosen=()
-    local tok
-    local -a toks=()
-    IFS=',' read -r -a toks <<< "$raw_sel"
-    for tok in "${toks[@]+"${toks[@]}"}"; do
-        tok="$(zb_trim "$tok")"
-        [[ -n "$tok" ]] || continue
-        if [[ "$tok" =~ ^[0-9]+$ ]] && (( 10#$tok >= 1 && 10#$tok <= ${#matched[@]} )); then
-            chosen+=("${matched[$((10#$tok - 1))]}")
-        elif zb_valid_email "$tok"; then
-            chosen+=("$tok")
-        else
-            zb_warn "Skipping invalid entry: $tok"
-        fi
-    done
-
-    (( ${#chosen[@]} > 0 )) || return 1
-    local joined=""
-    local c_item
-    for c_item in "${chosen[@]}"; do
-        joined="${joined:+${joined},}${c_item}"
-    done
-    ZB_PICKED_USERS_CSV="$joined"
-    return 0
+    zb_msg "Found ${#snap_accs[@]} account(s) in snapshot."
+    _zb_tui_pick_accounts_from_list "$snap_dir" "${snap_accs[@]}"
 }
 
-zb_tui_restore_from_catalog() {
-    local custom_dir="${1:-}"
-    local filter_job="${2:-}"
-
-    zb_msg ""
-    zb_print_backup_catalog "$custom_dir" "$filter_job" || { zb_pause; return 1; }
-    if (( ${#ZB_CAT_PATHS[@]} == 0 )); then
-        zb_pause
-        return 0
-    fi
-
-    zb_msg ""
-    local sel
-    sel="$(zb_tui_prompt_default "Step 1 - Select backup number [NO.] to restore (0 to cancel)" "0")"
-    [[ "$sel" == "0" || -z "$sel" ]] && return 0
-
-    zb_resolve_backup_selector "$sel" "$custom_dir" "$filter_job" || { zb_pause; return 1; }
-    local chosen_snap="$ZB_SELECTED_DIR"
+# Run interactive restore steps (Scope Full/Account/Domain -> Components -> Mode -> Dry-Run/Live) on a selected snapshot
+_zb_tui_restore_snapshot_wizard() {
+    local chosen_snap="$1"
+    local custom_dir="${2:-}"
+    local filter_job="${3:-}"
 
     local -a restore_args=(--from "$chosen_snap")
     [[ -n "$custom_dir" ]] && restore_args+=(--dir "$custom_dir")
@@ -1043,18 +1009,24 @@ zb_tui_restore_from_catalog() {
         single_user_selected=1
     else
         zb_msg ""
-        zb_msg "Step 2 - Restore Scope:"
-        zb_msg "  1) Full server (all domains, accounts, DLs, aliases, signatures, mailboxes)"
-        zb_msg "  2) By domain(s)"
-        zb_msg "  3) Specific user account(s) (search & select 1 or more users)"
+        zb_msg "Step 2 - Restore Scope ($snap_acc_cnt account(s) in snapshot):"
+        zb_msg "  1) Restore Full       (all domains, accounts, DLs, aliases, signatures, mailboxes)"
+        zb_msg "  2) Restore Account(s) (choose 1 or more specific accounts to restore)"
+        zb_msg "  3) Restore Domain(s)  (all accounts matching domain(s))"
+        zb_msg "  0) Cancel"
         local sc_c
-        sc_c="$(zb_tui_prompt_default "Select scope (1-3)" "3")"
+        sc_c="$(zb_tui_prompt_default "Select scope (0-3)" "2")"
 
         case "$sc_c" in
             1)
                 restore_args+=(--all)
                 ;;
             2)
+                zb_tui_select_users_from_snapshot "$chosen_snap" || { zb_pause; return 0; }
+                restore_args+=(--users "$ZB_PICKED_USERS_CSV")
+                [[ "$ZB_PICKED_USERS_CSV" != *,* ]] && single_user_selected=1
+                ;;
+            3)
                 if [[ -f "$chosen_snap/domains/domains.txt" ]]; then
                     zb_msg "Domains in snapshot: $(tr '\n' ' ' < "$chosen_snap/domains/domains.txt")"
                 fi
@@ -1063,12 +1035,7 @@ zb_tui_restore_from_catalog() {
                 [[ -n "$dom_csv" ]] || return 0
                 restore_args+=(--domain "$dom_csv")
                 ;;
-            3)
-                zb_tui_select_users_from_snapshot "$chosen_snap" || { zb_pause; return 0; }
-                restore_args+=(--users "$ZB_PICKED_USERS_CSV")
-                [[ "$ZB_PICKED_USERS_CSV" != *,* ]] && single_user_selected=1
-                ;;
-            *)
+            0|*)
                 return 0
                 ;;
         esac
@@ -1150,6 +1117,29 @@ zb_tui_restore_from_catalog() {
     zb_pause
 }
 
+zb_tui_restore_from_catalog() {
+    local custom_dir="${1:-}"
+    local filter_job="${2:-}"
+
+    zb_msg ""
+    zb_print_backup_catalog "$custom_dir" "$filter_job" || { zb_pause; return 1; }
+    if (( ${#ZB_CAT_PATHS[@]} == 0 )); then
+        zb_pause
+        return 0
+    fi
+
+    local def_sel="0"
+    (( ${#ZB_CAT_PATHS[@]} == 1 )) && def_sel="1"
+
+    zb_msg ""
+    local sel
+    sel="$(zb_tui_prompt_default "Step 1 - Select backup number [NO.] to restore (0 to cancel)" "$def_sel")"
+    [[ "$sel" == "0" || -z "$sel" ]] && return 0
+
+    zb_resolve_backup_selector "$sel" "$custom_dir" "$filter_job" || { zb_pause; return 1; }
+    _zb_tui_restore_snapshot_wizard "$ZB_SELECTED_DIR" "$custom_dir" "$filter_job"
+}
+
 zb_tui_restore_job_wizard() {
     zb_load_settings || true
     zb_tui_header "RESTORE FROM BACKUP JOB / ACCOUNT"
@@ -1200,7 +1190,7 @@ zb_tui_restore_job_wizard() {
     fi
 
     if (( ${#job_ids[@]} == 0 && acct_cnt == 0 && acct_unreadable == 0 )); then
-        zb_warn "No backup jobs or ad-hoc account backups found yet. Create a job in Menu 1, run Menu 2 -> 3, or use Menu 4 (Custom Dir)."
+        zb_warn "No backup jobs or ad-hoc account backups found yet. Create a job in Menu 1, run Menu 2 -> 3, or use Menu 4 (Restore from Disk)."
         zb_pause
         return 0
     fi
@@ -1286,72 +1276,263 @@ zb_tui_restore_job_wizard() {
 zb_tui_restore_custom_wizard() {
     while true; do
         zb_load_settings || true
-        zb_tui_header "RESTORE FROM CUSTOM DIRECTORY"
-        zb_msg "  Configured Custom Restore Dir : ${CUSTOM_RESTORE_DIR:-(not set)}"
-        zb_msg "  (Separate from Backup Jobs - supports external NAS/USB, ad-hoc & legacy dirs)"
+        local def_dir="${CUSTOM_RESTORE_DIR:-${DEFAULT_BACKUP_DIR:-/home/backup}}"
+        zb_tui_header "RESTORE FROM DISK (SELECT DIRECTORY)"
+        zb_msg "  Scans any local/mounted directory (NAS, USB, full, incremental, account, legacy)"
+        zb_msg "  Suggested Path : $def_dir"
         zb_msg "------------------------------------------------------------"
-        if [[ -n "$CUSTOM_RESTORE_DIR" ]]; then
-            zb_msg "  1) Restore from configured Custom Restore Dir ($CUSTOM_RESTORE_DIR)"
-        else
-            zb_msg "  1) Configure Custom Restore Dir & start restore"
-        fi
-        zb_msg "  2) Restore from a one-time directory path (do not overwrite config)"
-        zb_msg "  3) Set / Change configured Custom Restore Dir"
-        zb_msg "  0) Back to main menu"
-        zb_msg ""
 
-        local c=""
-        read -r -p "Select [0-3]: " c || return 0
-        case "$(zb_trim "$c")" in
-            1)
-                if [[ -z "$CUSTOM_RESTORE_DIR" ]]; then
-                    local new_rdir
-                    new_rdir="$(zb_tui_prompt_default "Enter Custom Restore Directory path" "/mnt/restore")"
-                    new_rdir="$(zb_normalize_dir_input "$new_rdir")"
-                    [[ -n "$new_rdir" ]] || continue
-                    CUSTOM_RESTORE_DIR="$new_rdir"
-                    if ! zb_save_settings; then
-                        zb_pause
-                        continue
-                    fi
-                    zb_info "Saved Custom Restore Dir: $CUSTOM_RESTORE_DIR"
-                fi
-                zb_tui_restore_from_catalog "$CUSTOM_RESTORE_DIR" "" || true
-                return 0
-                ;;
-            2)
-                local once_dir
-                once_dir="$(zb_tui_prompt_default "Enter one-time backup directory path" "${CUSTOM_RESTORE_DIR:-$DEFAULT_BACKUP_DIR}")"
-                once_dir="$(zb_normalize_dir_input "$once_dir")"
-                [[ -n "$once_dir" ]] || continue
-                if ! zb_valid_safe_path "$once_dir"; then
-                    zb_err "Invalid directory path: $once_dir" || true
-                    zb_pause
-                    continue
-                fi
-                zb_tui_restore_from_catalog "$once_dir" "" || true
-                return 0
-                ;;
-            3)
-                local cfg_rdir
-                cfg_rdir="$(zb_tui_prompt_default "Custom Restore Directory ('none' to clear)" "${CUSTOM_RESTORE_DIR:-/mnt/restore}")"
-                cfg_rdir="$(zb_normalize_dir_input "$cfg_rdir")"
-                if [[ "$cfg_rdir" == "none" || "$cfg_rdir" == "-" ]]; then
-                    CUSTOM_RESTORE_DIR=""
-                else
-                    CUSTOM_RESTORE_DIR="$cfg_rdir"
-                fi
-                if zb_save_settings; then
-                    zb_info "Saved Custom Restore Dir: ${CUSTOM_RESTORE_DIR:-(not set)}"
-                fi
-                zb_pause
-                ;;
-            0)
-                return 0
-                ;;
-        esac
+        local picked_dir=""
+        picked_dir="$(zb_tui_prompt_default "Enter backup directory path to restore from (0 to back)" "$def_dir")" || return 0
+        picked_dir="$(zb_trim "$picked_dir")"
+        if [[ "$picked_dir" == "0" || "${picked_dir,,}" == "q" ]]; then
+            return 0
+        fi
+        picked_dir="$(zb_normalize_dir_input "$picked_dir")"
+        if [[ -z "$picked_dir" ]] || ! zb_valid_safe_path "$picked_dir"; then
+            zb_err "Invalid directory path: $picked_dir" || true
+            zb_pause
+            continue
+        fi
+        if [[ -L "$picked_dir" || ! -d "$picked_dir" ]]; then
+            zb_warn "Directory does not exist (or is a symlink): $picked_dir"
+            zb_pause
+            continue
+        fi
+        if [[ ! -r "$picked_dir" || ! -x "$picked_dir" ]]; then
+            zb_warn "Cannot read '$picked_dir' as user '$(id -un 2>/dev/null || printf zimbra)'."
+            zb_warn "Run as root: chown -R ${ZB_ZIMBRA_USER}:${ZB_ZIMBRA_USER} $picked_dir"
+            zb_pause
+            continue
+        fi
+
+        zb_tui_restore_from_catalog "$picked_dir" "" || true
+        return 0
     done
 }
+
+zb_tui_restore_ftp_wizard() (
+    zb_load_settings || true
+    local stage_run_dir="" keep_local="no"
+    _zb_ftp_wiz_cleanup() {
+        local rc=$?
+        trap - EXIT INT TERM HUP
+        if [[ "$keep_local" != "yes" && -n "${stage_run_dir:-}" && -d "$stage_run_dir" && ! -L "$stage_run_dir" ]]; then
+            rm -rf -- "$stage_run_dir" 2>/dev/null || true
+        fi
+        return "$rc"
+    }
+    trap '_zb_ftp_wiz_cleanup' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+
+    zb_tui_header "RESTORE FROM FTP / SFTP"
+
+    local -a src_labels=() src_protos=() src_hosts=() src_ports=() src_users=() src_passes=() src_rdirs=() src_ssls=()
+    if [[ -n "${FTP_HOST:-}" && -n "${FTP_USER:-}" ]]; then
+        local g_proto="${FTP_PROTOCOL:-ftp}" g_port="${FTP_PORT:-21}"
+        [[ "$g_proto" == "sftp" && "$g_port" == "21" ]] && g_port="22"
+        src_labels+=("Global FTP [${g_proto}://${FTP_HOST}:${g_port} -> ${FTP_REMOTE_DIR:-/}]")
+        src_protos+=("$g_proto")
+        src_hosts+=("$FTP_HOST")
+        src_ports+=("$g_port")
+        src_users+=("$FTP_USER")
+        src_passes+=("${FTP_PASSWORD:-}")
+        src_rdirs+=("${FTP_REMOTE_DIR:-/}")
+        src_ssls+=("${FTP_SSL:-no}")
+    fi
+
+    local jid=""
+    while IFS= read -r jid; do
+        [[ -n "$jid" ]] || continue
+        zb_job_load "$jid" >/dev/null 2>&1 || continue
+        if [[ -n "${FTP_HOST:-}" && -n "${FTP_USER:-}" ]]; then
+            local j_proto="${FTP_PROTOCOL:-ftp}" j_port="${FTP_PORT:-21}"
+            [[ "$j_proto" == "sftp" && "$j_port" == "21" ]] && j_port="22"
+            src_labels+=("Job '${jid}' [${j_proto}://${FTP_HOST}:${j_port} -> ${FTP_REMOTE_DIR:-/}]")
+            src_protos+=("$j_proto")
+            src_hosts+=("$FTP_HOST")
+            src_ports+=("$j_port")
+            src_users+=("$FTP_USER")
+            src_passes+=("${FTP_PASSWORD:-}")
+            src_rdirs+=("${FTP_REMOTE_DIR:-/}")
+            src_ssls+=("${FTP_SSL:-no}")
+        fi
+    done < <(zb_job_list_ids 2>/dev/null || true)
+
+    local f_proto="ftp" f_host="" f_port="21" f_user="" f_pass="" f_rdir="/" f_ssl="no"
+    local manual_idx=$(( ${#src_labels[@]} + 1 ))
+
+    if (( ${#src_labels[@]} > 0 )); then
+        zb_msg "Select FTP / SFTP Connection:"
+        local i=0
+        while (( i < ${#src_labels[@]} )); do
+            printf '  %2d) %s\n' "$((i + 1))" "${src_labels[$i]}"
+            i=$((i + 1))
+        done
+        printf '  %2d) Enter FTP / SFTP server manually\n' "$manual_idx"
+        zb_msg "   0) Back to main menu"
+        zb_msg ""
+        local fpick
+        fpick="$(zb_tui_prompt_default "Select connection" "1")" || return 0
+        fpick="$(zb_trim "$fpick")"
+        if [[ "$fpick" == "0" || -z "$fpick" ]]; then
+            return 0
+        elif [[ "$fpick" =~ ^[0-9]+$ ]] && (( 10#$fpick >= 1 && 10#$fpick <= ${#src_labels[@]} )); then
+            local s_i=$((10#$fpick - 1))
+            f_proto="${src_protos[$s_i]}"
+            f_host="${src_hosts[$s_i]}"
+            f_port="${src_ports[$s_i]}"
+            f_user="${src_users[$s_i]}"
+            f_pass="${src_passes[$s_i]}"
+            f_rdir="${src_rdirs[$s_i]}"
+            f_ssl="${src_ssls[$s_i]}"
+            zb_msg "Selected: ${f_proto}://${f_host}:${f_port} (user: ${f_user})"
+            f_rdir="$(zb_tui_prompt_default "Remote directory path on server" "$f_rdir")" || return 0
+        elif [[ "$fpick" =~ ^[0-9]+$ ]] && (( 10#$fpick == manual_idx )); then
+            f_host=""
+        else
+            zb_warn "Invalid selection: $fpick"
+            zb_pause
+            return 0
+        fi
+    else
+        zb_msg "  (No saved FTP/SFTP connection configured in Global Settings or Jobs)"
+        zb_msg "  1) Enter FTP / SFTP server manually"
+        zb_msg "  0) Back to main menu"
+        zb_msg ""
+        local mpick
+        mpick="$(zb_tui_prompt_default "Select option" "1")" || return 0
+        [[ "$(zb_trim "$mpick")" == "1" ]] || return 0
+    fi
+
+    if [[ -z "$f_host" ]]; then
+        zb_msg ""
+        zb_msg "Remote Protocol:"
+        zb_msg "  1) ftp  - Standard FTP / FTPS (default port 21)"
+        zb_msg "  2) sftp - SSH File Transfer Protocol (default port 22)"
+        local p_sel
+        p_sel="$(zb_tui_prompt_default "Select protocol [1-2]" "1")" || return 0
+        if [[ "$p_sel" == "2" || "${p_sel,,}" == "sftp" ]]; then
+            f_proto="sftp"
+            f_port="22"
+        else
+            f_proto="ftp"
+            f_port="21"
+        fi
+        while true; do
+            f_host="$(zb_tui_prompt_default "Remote Server Hostname or IP (0 to cancel)" "")" || return 0
+            f_host="$(zb_trim "$f_host")"
+            [[ "$f_host" == "0" ]] && return 0
+            if [[ -n "$f_host" && "$f_host" != *[[:space:]]* && "$f_host" != */* ]]; then
+                break
+            fi
+            zb_warn "Invalid hostname or IP."
+        done
+        f_port="$(zb_tui_prompt_default "Port (1-65535)" "$f_port")" || return 0
+        while true; do
+            f_user="$(zb_tui_prompt_default "FTP / SFTP Username (0 to cancel)" "")" || return 0
+            f_user="$(zb_trim "$f_user")"
+            [[ "$f_user" == "0" ]] && return 0
+            [[ -n "$f_user" ]] && break
+            zb_warn "Username cannot be empty."
+        done
+        if [[ -t 0 ]]; then
+            read -r -s -p "FTP / SFTP Password: " f_pass || return 0
+            printf '\n'
+        else
+            read -r f_pass || return 0
+        fi
+        f_pass="$(zb_trim "$f_pass")"
+        f_rdir="$(zb_tui_prompt_default "Remote directory path on server" "/")" || return 0
+        if [[ "$f_proto" == "ftp" ]]; then
+            f_ssl="$(zb_tui_prompt_yesno "Require FTPS SSL encryption on port 21?" "no")" || return 0
+        else
+            f_ssl="no"
+        fi
+    fi
+
+    while true; do
+        zb_msg ""
+        zb_info "Scanning remote backups at ${f_proto}://${f_host}:${f_port}${f_rdir}..."
+        if ! zb_ftp_discover_backups "$f_proto" "$f_host" "$f_port" "$f_user" "$f_pass" "$f_rdir" "$f_ssl"; then
+            local retry_c
+            retry_c="$(zb_tui_prompt_yesno "Try another remote directory path on this server?" "no")" || return 0
+            if [[ "$retry_c" == "yes" ]]; then
+                f_rdir="$(zb_tui_prompt_default "Remote directory path on server" "$f_rdir")" || return 0
+                continue
+            fi
+            zb_pause
+            return 0
+        fi
+
+        if (( ${#ZB_FTP_URLS[@]} == 0 )); then
+            zb_warn "No .tar / .tar.gz backup archives found in scanned directories: ${ZB_FTP_PROBED_DIRS[*]}"
+            local try_other
+            try_other="$(zb_tui_prompt_yesno "Scan a different remote directory path?" "yes")" || return 0
+            if [[ "$try_other" == "yes" ]]; then
+                f_rdir="$(zb_tui_prompt_default "Remote directory path on server" "$f_rdir")" || return 0
+                continue
+            fi
+            return 0
+        fi
+        break
+    done
+
+    zb_msg ""
+    zb_ftp_print_catalog
+    local r_def="0"
+    (( ${#ZB_FTP_URLS[@]} == 1 )) && r_def="1"
+
+    zb_msg ""
+    local rpick
+    rpick="$(zb_tui_prompt_default "Step 1 - Select remote backup number [NO.] to download & restore (0 to cancel)" "$r_def")" || return 0
+    rpick="$(zb_trim "$rpick")"
+    [[ "$rpick" == "0" || -z "$rpick" ]] && return 0
+    if [[ ! "$rpick" =~ ^[0-9]+$ ]] || (( 10#$rpick < 1 || 10#$rpick > ${#ZB_FTP_URLS[@]} )); then
+        zb_warn "Invalid selection: $rpick"
+        zb_pause
+        return 0
+    fi
+    local sel_idx=$((10#$rpick - 1))
+
+    if ! zb_ftp_resolve_remote_chain "$sel_idx" "$f_proto" "$f_host" "$f_port" "$f_user" "$f_pass" "$f_rdir" "$f_ssl"; then
+        zb_pause
+        return 0
+    fi
+
+    zb_msg ""
+    zb_msg "  Resolved Download  : ${#ZB_FTP_RESOLVED_URLS[@]} archive(s): ${ZB_FTP_RESOLVED_NAMES[*]}"
+    if (( ZB_FTP_RESOLVED_BYTES > 0 )); then
+        zb_msg "  Estimated Size     : $(zb_human_bytes "$ZB_FTP_RESOLVED_BYTES")"
+    fi
+
+    local def_stage="${CUSTOM_RESTORE_DIR:-${DEFAULT_BACKUP_DIR:-/home/backup}}"
+    local stage_base=""
+    stage_base="$(zb_tui_prompt_default "Local staging directory for download/extract (0 to cancel)" "$def_stage")" || return 0
+    stage_base="$(zb_trim "$stage_base")"
+    [[ "$stage_base" == "0" || -z "$stage_base" ]] && return 0
+
+    keep_local="$(zb_tui_prompt_yesno "Keep extracted snapshot on local disk after restore finishes?" "no")" || return 0
+
+    if ! zb_ftp_download_restore_stage "$stage_base" "$f_proto" "$f_host" "$f_port" "$f_user" "$f_pass" "$f_rdir" "$f_ssl"; then
+        zb_pause
+        return 0
+    fi
+    stage_run_dir="$ZB_FTP_STAGE_RUN_DIR"
+
+    zb_info "Staged snapshot ready at: $ZB_FTP_STAGE_TARGET_SNAP"
+    _zb_tui_restore_snapshot_wizard "$ZB_FTP_STAGE_TARGET_SNAP" "" "" || true
+
+    if [[ "$keep_local" == "yes" ]]; then
+        zb_info "Kept local snapshot folder for future reuse (via Menu 4 - Restore from Disk): $stage_run_dir"
+    elif [[ -n "$stage_run_dir" && -d "$stage_run_dir" && ! -L "$stage_run_dir" ]]; then
+        rm -rf -- "$stage_run_dir" 2>/dev/null || true
+        stage_run_dir=""
+        zb_info "Cleaned up temporary FTP staging directory."
+    fi
+    return 0
+)
 
 zb_tui_catalog_menu() {
     local view_dir=""
@@ -1835,26 +2016,28 @@ zb_tui_main() {
         zb_msg "  1) Jobs & Crontab Schedule   (Create, Edit, Enable/Disable, Delete)"
         zb_msg "  2) Run Backup Now            (Run Job, Force Full, Single Account)"
         zb_msg "  3) Restore Backup (Job/Acct) (Configured Jobs or Restore Account)"
-        zb_msg "  4) Restore from Custom Dir   (Configure / Scan Other Directory)"
-        zb_msg "  5) Backup Catalog & Verify   (Job Snapshots, Search Users, SHA-256)"
-        zb_msg "  6) Global Settings & Alerts  (Storage Paths, Disk Limits, Telegram)"
-        zb_msg "  7) View Logs"
-        zb_msg "  8) Check for Updates         (Compare with latest GitHub release)"
-        zb_msg "  9) System Health Check       (Read-only safety & SSL/disk doctor)"
+        zb_msg "  4) Restore from Disk         (Select Directory: Restore Full or Account)"
+        zb_msg "  5) Restore from FTP / SFTP   (Download & Restore from Remote Server)"
+        zb_msg "  6) Backup Catalog & Verify   (Job Snapshots, Search Users, SHA-256)"
+        zb_msg "  7) Global Settings & Alerts  (Storage Paths, Disk Limits, Telegram)"
+        zb_msg "  8) View Logs"
+        zb_msg "  9) Check for Updates         (Compare with latest GitHub release)"
+        zb_msg " 10) System Health Check       (Read-only safety & SSL/disk doctor)"
         zb_msg "  0) Exit"
         zb_msg "============================================================"
         local ch=""
-        read -r -p "Select [0-9]: " ch || return 0
+        read -r -p "Select [0-10]: " ch || return 0
         case "$(zb_trim "$ch")" in
             1) zb_tui_jobs_menu || true ;;
             2) zb_tui_run_backup_menu || true ;;
             3) zb_tui_restore_job_wizard || true ;;
             4) zb_tui_restore_custom_wizard || true ;;
-            5) zb_tui_catalog_menu || true ;;
-            6) zb_tui_settings_menu || true ;;
-            7) zb_tui_logs_menu || true ;;
-            8) zb_tui_update_menu || true ;;
-            9)
+            5) zb_tui_restore_ftp_wizard || true ;;
+            6) zb_tui_catalog_menu || true ;;
+            7) zb_tui_settings_menu || true ;;
+            8) zb_tui_logs_menu || true ;;
+            9) zb_tui_update_menu || true ;;
+            10)
                 zb_tui_header "SYSTEM & SAFETY HEALTH CHECK (DOCTOR)"
                 zb_run_doctor || true
                 zb_pause
