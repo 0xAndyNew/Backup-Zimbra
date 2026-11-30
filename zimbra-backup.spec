@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.26
+Version:        0.3.27
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -122,6 +122,9 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.27-1
+- Label Menu 3 ad-hoc restore source clearly as numbered '<N>) Restore Account' instead of 'u) Ad-hoc Account' (while keeping 'u' alias compatible)
+
 * Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.26-1
 - Production audit hardening: fix RPM v4 payload alignment (remove invalid main header padding in build_rpm.py)
 - Harden uninstall scriptlets against symlink/race attacks (use /tmp temp dirs, read-only flock FD, find -delete, balanced cron checks)

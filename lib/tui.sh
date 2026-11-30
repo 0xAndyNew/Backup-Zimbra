@@ -922,7 +922,7 @@ zb_tui_run_backup_menu() {
             tip_dir="${dir_override%/}"
             [[ "${tip_dir##*/}" =~ ^[Aa]ccount$ ]] || tip_dir="${tip_dir}/account"
             if [[ "$tip_dir" == "${DEFAULT_BACKUP_DIR%/}/account" || "$tip_dir" == "$DEFAULT_BACKUP_DIR" ]]; then
-                zb_info "Tip: Use Menu 3 -> 'u' (Ad-hoc Account Backups) to restore this account backup directly."
+                zb_info "Tip: Use Menu 3 -> 'Restore Account' to restore this account backup directly."
             else
                 zb_info "Tip: Use Menu 4 (Restore from Custom Dir -> $tip_dir) to restore this account backup."
             fi
@@ -1205,6 +1205,7 @@ zb_tui_restore_job_wizard() {
         return 0
     fi
 
+    local acct_choice_num=$(( ${#job_ids[@]} + 1 ))
     zb_msg "Select Restore Source:"
     local idx=0
     while (( idx < ${#job_ids[@]} )); do
@@ -1215,43 +1216,30 @@ zb_tui_restore_job_wizard() {
         ) || true
         idx=$((idx + 1))
     done
+    if (( acct_unreadable == 1 )); then
+        printf '  %2d) %-20s [%-14s | %s (permission denied)]\n' "$acct_choice_num" "Restore Account" "account" "$acct_dir"
+    else
+        printf '  %2d) %-20s [%-14s | %s (%d snapshot(s))]\n' "$acct_choice_num" "Restore Account" "account" "$acct_dir" "$acct_cnt"
+    fi
     if (( ${#job_ids[@]} > 1 )); then
         zb_msg "   a) All configured backup jobs"
-    fi
-    if (( acct_unreadable == 1 )); then
-        printf '   u) %-20s [%-14s | %s (permission denied)]\n' "Ad-hoc Account" "account" "$acct_dir"
-    else
-        printf '   u) %-20s [%-14s | %s (%d snapshot(s))]\n' "Ad-hoc Account" "account" "$acct_dir" "$acct_cnt"
     fi
     zb_msg "   0) Back to main menu"
     zb_msg ""
 
     local def_pick="1"
-    if (( ${#job_ids[@]} == 0 )); then
-        def_pick="u"
-    elif (( ${#job_ids[@]} > 1 )); then
+    if (( ${#job_ids[@]} > 1 )); then
         def_pick="a"
     fi
-    local jpick filter_job=""
-    jpick="$(zb_tui_prompt_default "Select source to restore from" "$def_pick")"
+    local jpick filter_job="" pick_acct=0
+    jpick="$(zb_tui_prompt_default "Select source to restore from" "$def_pick")" || return 0
+    jpick="$(zb_trim "$jpick")"
     case "$jpick" in
         0|"")
             return 0
             ;;
         u|U|account|ACCOUNT|user|USER|users|USERS)
-            if [[ ! -d "$acct_dir" || -L "$acct_dir" ]]; then
-                zb_warn "No ad-hoc account backups found in '$acct_dir' yet (run Menu 2 -> Option 3 first)."
-                zb_pause
-                return 0
-            fi
-            if (( acct_unreadable == 1 )); then
-                zb_warn "Cannot read '$acct_dir' as user '$(id -un 2>/dev/null || printf zimbra)'."
-                zb_warn "Run as root: chown -R ${ZB_ZIMBRA_USER}:${ZB_ZIMBRA_USER} $acct_dir"
-                zb_pause
-                return 0
-            fi
-            zb_tui_restore_from_catalog "$acct_dir" "" || true
-            return 0
+            pick_acct=1
             ;;
         a|A|all|ALL)
             if (( ${#job_ids[@]} == 0 )); then
@@ -1262,7 +1250,9 @@ zb_tui_restore_job_wizard() {
             filter_job=""
             ;;
         *)
-            if [[ "$jpick" =~ ^[0-9]+$ ]] && (( 10#$jpick >= 1 && 10#$jpick <= ${#job_ids[@]} )); then
+            if [[ "$jpick" =~ ^[0-9]+$ ]] && (( 10#$jpick == acct_choice_num )); then
+                pick_acct=1
+            elif [[ "$jpick" =~ ^[0-9]+$ ]] && (( 10#$jpick >= 1 && 10#$jpick <= ${#job_ids[@]} )); then
                 filter_job="${job_ids[$((10#$jpick - 1))]}"
             elif zb_valid_slug "$jpick" && [[ -f "$(zb_job_file "$jpick")" ]]; then
                 filter_job="$jpick"
@@ -1273,6 +1263,22 @@ zb_tui_restore_job_wizard() {
             fi
             ;;
     esac
+
+    if (( pick_acct == 1 )); then
+        if [[ ! -d "$acct_dir" || -L "$acct_dir" ]]; then
+            zb_warn "No account backups found in '$acct_dir' yet (run Menu 2 -> Option 3 first)."
+            zb_pause
+            return 0
+        fi
+        if (( acct_unreadable == 1 )); then
+            zb_warn "Cannot read '$acct_dir' as user '$(id -un 2>/dev/null || printf zimbra)'."
+            zb_warn "Run as root: chown -R ${ZB_ZIMBRA_USER}:${ZB_ZIMBRA_USER} $acct_dir"
+            zb_pause
+            return 0
+        fi
+        zb_tui_restore_from_catalog "$acct_dir" "" || true
+        return 0
+    fi
 
     zb_tui_restore_from_catalog "" "$filter_job" || true
 }
@@ -1828,7 +1834,7 @@ zb_tui_main() {
         zb_msg "------------------------------------------------------------"
         zb_msg "  1) Jobs & Crontab Schedule   (Create, Edit, Enable/Disable, Delete)"
         zb_msg "  2) Run Backup Now            (Run Job, Force Full, Single Account)"
-        zb_msg "  3) Restore Backup (Job/Acct) (Configured Jobs or Ad-hoc Account Backups)"
+        zb_msg "  3) Restore Backup (Job/Acct) (Configured Jobs or Restore Account)"
         zb_msg "  4) Restore from Custom Dir   (Configure / Scan Other Directory)"
         zb_msg "  5) Backup Catalog & Verify   (Job Snapshots, Search Users, SHA-256)"
         zb_msg "  6) Global Settings & Alerts  (Storage Paths, Disk Limits, Telegram)"

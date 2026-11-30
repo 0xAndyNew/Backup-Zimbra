@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.26"
+    version = "0.3.27"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -96,8 +96,8 @@ def main():
   - **CLI, TUI & Notification Hardening**: Fixes `curl -w '%{{http_code}}'` (`000000` fallback bug), octal `08`/`09` crashes in selectors, `SIGPIPE` in large-account restore previews/logs, `runuser` CWD/env cleanup, lock FD 9 isolation in `tee`, crontab sync protection on `ENOSPC`, SMTP header injection & FQDN `From:` checks, and Telegram 4096-char truncation + `text@file` privacy.
 - **TUI Menu 3 Stability & Pure-Bash Snapshot Counting**:
   - Fixes immediate TUI exit when pressing Menu 3 (`Restore Backup (Job/Acct)`) under `set -Eeuo pipefail` if `/home/backup/account` or any subfolder had restricted permissions for `zimbra` (replaces external `find` pipeline with a zero-fork pure-Bash counter that reports permission hints instead of crashing, and hardens all TUI menu handlers).
-- **Direct Ad-hoc Account Restore inside TUI Menu 3 (`u) Ad-hoc Account`)**:
-  - Restore ad-hoc account backups (`/home/backup/account`) directly from Menu 3 in 1 keypress without manually typing the folder path in Menu 4; single-account snapshots auto-select their account while keeping destination-user redirect, conflict mode, and dry-run options.
+- **Direct Ad-hoc Account Restore inside TUI Menu 3 (`<N>) Restore Account`)**:
+  - Restore ad-hoc account backups (`<DEFAULT_BACKUP_DIR>/account`) directly from Menu 3 using a clean numbered option (`Restore Account`) without manually typing paths in Menu 4; single-account snapshots auto-select their account while keeping destination-user redirect, conflict mode, and dry-run options.
 - **Interactive Live Account Picker in TUI Menu 2 -> Option 3 (Ad-hoc Account Backup)**:
   - Press Enter to list all live Zimbra user accounts with numbers (automatically excluding system accounts and distribution lists), filter by keyword/domain, pick by numbers/ranges (`1,3,5` or `1-3`), re-filter (`r`), or paste email(s) directly.
 - **Zero-Impact Live Mail Server Protection & Full LDAP Batching**:
