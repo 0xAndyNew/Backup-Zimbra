@@ -819,11 +819,11 @@ zb_export_mailboxes_parallel() {
     local total
     total="$(wc -l < "$acc_file" | awk '{print $1}')"
 
-    # Pre-detect and export port & host configuration once so background worker subshells
+    # Pre-detect and export port, scheme & host configuration once so background worker subshells
     # never repeatedly spawn `zmprov` or `zmhostname` processes (eliminating 350+ JVM invocations)
-    export ZB_REST_PORT="$(zb_detect_rest_port)"
-    export ZB_ADMIN_PORT="$(zb_detect_admin_port)"
     export ZB_SERVER_HOST="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
+    zb_resolve_rest_endpoint
+    export ZB_ADMIN_PORT="$(zb_detect_admin_port)"
 
     # Prepare shared admin auth config (refreshed per batch / elapsed age)
     zb_ensure_auth_cfg 1 || zb_log "WARNING: Could not acquire ZM_ADMIN_AUTH_TOKEN; falling back to zmmailbox CLI."

@@ -584,8 +584,8 @@ zb_apply_restored_signature() {
         sig_args+=(zimbraPrefMailSignature "$sig_text")
     fi
     (( ${#sig_args[@]} > 0 )) || return 0
-    zmprov csig "$acct" "$sig_name" "${sig_args[@]}" </dev/null >/dev/null 2>&1 || \
-        zmprov msig "$acct" "$sig_name" "${sig_args[@]}" </dev/null >/dev/null 2>&1 || true
+    zb_zmprov_write csig "$acct" "$sig_name" "${sig_args[@]}" || \
+        zb_zmprov_write msig "$acct" "$sig_name" "${sig_args[@]}" || true
 }
 
 # Restore LDAP metadata (domains, accounts, attrs, hashes, aliases, DLs, signatures, Sieve, admins)
@@ -617,7 +617,7 @@ zb_restore_ldap_metadata() {
         [[ -n "$dom" ]] || continue
         if ! zb_domain_exists "$dom"; then
             zb_log "  + Creating domain: $dom"
-            if zmprov cd "$dom" </dev/null >/dev/null 2>&1; then
+            if zb_zmprov_write cd "$dom"; then
                 [[ -n "${ZB_EXIST_DOMS_FILE:-}" && -f "$ZB_EXIST_DOMS_FILE" ]] && printf '%s\n' "${dom,,}" >> "$ZB_EXIST_DOMS_FILE"
             else
                 zb_warn "Could not create domain: $dom"
@@ -641,7 +641,7 @@ zb_restore_ldap_metadata() {
             local tmp_pass
             tmp_pass="Tmp$(date +%s)$$Aa1!"
             zb_log "  + Creating account: $dest_email"
-            if zmprov ca "$dest_email" "$tmp_pass" </dev/null >/dev/null 2>&1; then
+            if zb_zmprov_write ca "$dest_email" "$tmp_pass"; then
                 [[ -n "${ZB_EXIST_ACCS_FILE:-}" && -f "$ZB_EXIST_ACCS_FILE" ]] && printf '%s\n' "${dest_email,,}" >> "$ZB_EXIST_ACCS_FILE"
             else
                 zb_warn "Failed to create account: $dest_email"
@@ -677,7 +677,7 @@ zb_restore_ldap_metadata() {
                         printf '%s\t%s\n' "$dest_email" "$val_decoded" >> "$deferred_status_file"
                     fi
                     # If account already existed on server in non-active status, temporarily ensure active for import
-                    zmprov ma "$dest_email" zimbraAccountStatus active </dev/null >/dev/null 2>&1 || true
+                    zb_zmprov_write ma "$dest_email" zimbraAccountStatus active || true
                 else
                     if [[ -n "${seen_ma_attrs[$attr]:-}" ]]; then
                         ma_args+=("+$attr" "$val_decoded")
@@ -688,12 +688,12 @@ zb_restore_ldap_metadata() {
                 fi
             done 4< "$attrs_file"
             if (( ${#ma_args[@]} > 0 )); then
-                if ! zmprov ma "$dest_email" "${ma_args[@]}" </dev/null >/dev/null 2>&1; then
+                if ! zb_zmprov_write ma "$dest_email" "${ma_args[@]}"; then
                     local a_idx=0 a_key a_val
                     while (( a_idx < ${#ma_args[@]} )); do
                         a_key="${ma_args[$a_idx]}"
                         a_val="${ma_args[$((a_idx + 1))]}"
-                        zmprov ma "$dest_email" "$a_key" "$a_val" </dev/null >/dev/null 2>&1 || true
+                        zb_zmprov_write ma "$dest_email" "$a_key" "$a_val" || true
                         a_idx=$((a_idx + 2))
                     done
                 fi
@@ -708,13 +708,14 @@ zb_restore_ldap_metadata() {
             shadow_hash="${shadow_hash#userPassword:}"
             shadow_hash="$(zb_trim "$shadow_hash")"
             if [[ -n "$shadow_hash" ]]; then
-                zmprov ma "$dest_email" userPassword "$shadow_hash" </dev/null >/dev/null 2>&1 || zb_warn "Failed to restore password hash for $dest_email"
+                zb_zmprov_write ma "$dest_email" userPassword "$shadow_hash" || zb_warn "Failed to restore password hash for $dest_email"
             fi
         fi
     done 3< "$acc_list_file"
 
     # Skip aliases, DLs, signatures, filters, admin grants when redirecting to a different target account
     if [[ -n "$target_user_override" ]]; then
+        (( ZB_ZMPROV_USE_LDAP == 1 )) && zb_flush_zimbra_cache_soap || true
         rm -f -- "$req_doms"
         rm -rf -- "$legacy_ext_dir"
         ZB_RESTORE_LEGACY_TMP=""
@@ -735,7 +736,7 @@ zb_restore_ldap_metadata() {
         while IFS= read -r alias_addr <&4; do
             alias_addr="$(zb_trim "$alias_addr")"
             [[ -n "$alias_addr" && "$alias_addr" != "$src_email" ]] || continue
-            zmprov aaa "$src_email" "$alias_addr" </dev/null >/dev/null 2>&1 || true
+            zb_zmprov_write aaa "$src_email" "$alias_addr" || true
         done 4< "$alias_file"
     done 3< "$acc_list_file"
 
@@ -775,7 +776,7 @@ zb_restore_ldap_metadata() {
 
                 if ! zb_dl_exists "$dl"; then
                     zb_log "  + Creating distribution list: $dl"
-                    if zmprov cdl "$dl" </dev/null >/dev/null 2>&1; then
+                    if zb_zmprov_write cdl "$dl"; then
                         [[ -n "${ZB_EXIST_DLS_FILE:-}" && -f "$ZB_EXIST_DLS_FILE" ]] && printf '%s\n' "${dl,,}" >> "$ZB_EXIST_DLS_FILE"
                     else
                         zb_warn "Could not create distribution list: $dl"
@@ -810,7 +811,7 @@ zb_restore_ldap_metadata() {
                             fi
                         done 4< "$dl_attrs_file"
                         if (( ${#mdl_args[@]} > 0 )); then
-                            zmprov mdl "$dl" "${mdl_args[@]}" </dev/null >/dev/null 2>&1 || zb_warn "Warning applying attributes for distribution list: $dl"
+                            zb_zmprov_write mdl "$dl" "${mdl_args[@]}" || zb_warn "Warning applying attributes for distribution list: $dl"
                         fi
                     fi
 
@@ -824,7 +825,7 @@ zb_restore_ldap_metadata() {
                         while IFS= read -r dl_alias <&4; do
                             dl_alias="$(zb_trim "$dl_alias")"
                             [[ -n "$dl_alias" && "$dl_alias" != "$dl" ]] || continue
-                            zmprov adla "$dl" "$dl_alias" </dev/null >/dev/null 2>&1 || true
+                            zb_zmprov_write adla "$dl" "$dl_alias" || true
                         done 4< "$dl_alias_file"
                     fi
 
@@ -836,7 +837,7 @@ zb_restore_ldap_metadata() {
                     if [[ -s "$dl_members_file" ]]; then
                         while IFS= read -r member <&4; do
                             member="$(zb_trim "$member")"
-                            [[ -n "$member" && "$member" != \#* && "$member" == *@* ]] && zmprov adlm "$dl" "$member" </dev/null >/dev/null 2>&1 || true
+                            [[ -n "$member" && "$member" != \#* && "$member" == *@* ]] && zb_zmprov_write adlm "$dl" "$member" || true
                         done 4< "$dl_members_file"
                     fi
                 done
@@ -878,7 +879,7 @@ zb_restore_ldap_metadata() {
             # Legacy signature fallback
             local legacy_sig
             legacy_sig="$(cat "$snap_dir/signature/${src_email}.sig")"
-            [[ -n "$legacy_sig" ]] && zmprov csig "$src_email" "Restored" zimbraPrefMailSignatureHTML "$legacy_sig" </dev/null >/dev/null 2>&1 || true
+            [[ -n "$legacy_sig" ]] && zb_zmprov_write csig "$src_email" "Restored" zimbraPrefMailSignatureHTML "$legacy_sig" || true
         fi
     done 3< "$acc_list_file"
 
@@ -893,7 +894,7 @@ zb_restore_ldap_metadata() {
         local sieve_in sieve_out=""
         sieve_in="$(zb_find_sieve_in_file "$snap_dir" "$src_email" "$legacy_ext_dir")"
         if [[ -n "$sieve_in" && -s "$sieve_in" ]]; then
-            zmprov ma "$src_email" zimbraMailSieveScript "$(cat "$sieve_in")" </dev/null >/dev/null 2>&1 || true
+            zb_zmprov_write ma "$src_email" zimbraMailSieveScript "$(cat "$sieve_in")" || true
         fi
         if [[ -s "$snap_dir/filters/${src_email}.out.sieve" ]]; then
             sieve_out="$snap_dir/filters/${src_email}.out.sieve"
@@ -901,7 +902,7 @@ zb_restore_ldap_metadata() {
             sieve_out="$legacy_ext_dir/filters/${src_email}.out.sieve"
         fi
         if [[ -n "$sieve_out" ]]; then
-            zmprov ma "$src_email" zimbraMailOutgoingSieveScript "$(cat "$sieve_out")" </dev/null >/dev/null 2>&1 || true
+            zb_zmprov_write ma "$src_email" zimbraMailOutgoingSieveScript "$(cat "$sieve_out")" || true
         fi
     done 3< "$acc_list_file"
 
@@ -913,7 +914,7 @@ zb_restore_ldap_metadata() {
             [[ -n "$adm" ]] || continue
             if [[ "$scope_kind" == "all" ]] || grep -Fxq -- "$adm" "$acc_list_file" 2>/dev/null; then
                 zb_log "  + Restoring admin rights: $adm"
-                zmprov ma "$adm" zimbraIsAdminAccount TRUE </dev/null >/dev/null 2>&1 || true
+                zb_zmprov_write ma "$adm" zimbraIsAdminAccount TRUE || true
                 restored_any_adm=1
             fi
         done 3< "$snap_dir/admins/admins.txt"
@@ -922,6 +923,12 @@ zb_restore_ldap_metadata() {
         fi
     else
         zb_log "[LDAP 7/7] Skipping global admin role changes (no admin records in backup)."
+    fi
+
+    # When direct LDAP mode (zmprov -l) was used due to local SSL/PKIX issues, flush mailboxd's
+    # in-memory account/domain cache over curl -k SOAP so newly created/activated accounts import immediately.
+    if (( ZB_ZMPROV_USE_LDAP == 1 )); then
+        zb_flush_zimbra_cache_soap || true
     fi
 
     rm -f -- "$req_doms"
@@ -994,8 +1001,9 @@ zb_run_restore() (
             local def_acc def_st
             while IFS=$'\t' read -r def_acc def_st; do
                 [[ -n "$def_acc" && -n "$def_st" ]] || continue
-                zmprov ma "$def_acc" zimbraAccountStatus "$def_st" </dev/null >/dev/null 2>&1 || true
+                zb_zmprov_write ma "$def_acc" zimbraAccountStatus "$def_st" || true
             done < "$ZB_RESTORE_DEFERRED_STATUS_FILE"
+            (( ZB_ZMPROV_USE_LDAP == 1 )) && zb_flush_zimbra_cache_soap || true
             rm -f -- "$ZB_RESTORE_DEFERRED_STATUS_FILE"
             ZB_RESTORE_DEFERRED_STATUS_FILE=""
         fi
@@ -1105,6 +1113,9 @@ Log        : ${ZB_CURRENT_LOG}"
     done
 
     zb_init_restore_ldap_cache || true
+    export ZB_SERVER_HOST="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
+    zb_resolve_rest_endpoint
+    export ZB_ADMIN_PORT="$(zb_detect_admin_port)"
 
     local deferred_status_file="$ZB_RUN_DIR/.deferred_status.$$.txt"
     : > "$deferred_status_file"
@@ -1130,16 +1141,18 @@ Log        : ${ZB_CURRENT_LOG}"
         # If only restoring mailbox (skipping LDAP), check destination account status once upfront.
         # If 'closed', temporarily switch to 'maintenance' and record in deferred_status_file to re-close at the end.
         if [[ "$only_part" == "mailbox" ]]; then
-            local chk_u cur_st d_acc
+            local chk_u cur_st d_acc activated_any=0
             while IFS= read -r chk_u <&3; do
                 [[ -n "$chk_u" ]] || continue
                 d_acc="${target_user:-$chk_u}"
                 cur_st="$(zmprov -l ga "$d_acc" zimbraAccountStatus 2>/dev/null | awk '/^zimbraAccountStatus:/{print $2}' || true)"
                 if [[ "$cur_st" != "active" && -n "$cur_st" ]]; then
-                    zmprov ma "$d_acc" zimbraAccountStatus active </dev/null >/dev/null 2>&1 || true
+                    zb_zmprov_write ma "$d_acc" zimbraAccountStatus active || true
                     printf '%s\t%s\n' "$d_acc" "$cur_st" >> "$deferred_status_file"
+                    activated_any=1
                 fi
             done 3< "$acc_list"
+            (( activated_any == 1 && ZB_ZMPROV_USE_LDAP == 1 )) && zb_flush_zimbra_cache_soap || true
         fi
 
         local step_num=0
@@ -1184,8 +1197,9 @@ Log        : ${ZB_CURRENT_LOG}"
 
                 if ! zb_account_exists "$dest_u"; then
                     zb_log "  + Destination account '$dest_u' missing; creating automatically before mailbox import..."
-                    if zmprov ca "$dest_u" "Tmp$(date +%s)$$Aa1!" </dev/null >/dev/null 2>&1; then
+                    if zb_zmprov_write ca "$dest_u" "Tmp$(date +%s)$$Aa1!"; then
                         [[ -n "${ZB_EXIST_ACCS_FILE:-}" && -f "$ZB_EXIST_ACCS_FILE" ]] && printf '%s\n' "${dest_u,,}" >> "$ZB_EXIST_ACCS_FILE"
+                        (( ZB_ZMPROV_USE_LDAP == 1 )) && zb_flush_zimbra_cache_soap || true
                     fi
                 fi
 
@@ -1208,8 +1222,9 @@ Log        : ${ZB_CURRENT_LOG}"
         while IFS=$'\t' read -r fs_email fs_val <&3; do
             [[ -n "$fs_email" && -n "$fs_val" ]] || continue
             zb_log "  + Setting account status: $fs_email -> $fs_val"
-            zmprov ma "$fs_email" zimbraAccountStatus "$fs_val" </dev/null >/dev/null 2>&1 || true
+            zb_zmprov_write ma "$fs_email" zimbraAccountStatus "$fs_val" || true
         done 3< "$deferred_status_file"
+        (( ZB_ZMPROV_USE_LDAP == 1 )) && zb_flush_zimbra_cache_soap || true
     fi
     rm -f -- "$deferred_status_file"
     ZB_RESTORE_DEFERRED_STATUS_FILE=""

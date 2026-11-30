@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.20"
+    version = "0.3.21"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -89,8 +89,9 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
-- **SSL-Resilient Admin Auth (`curl -k` SOAP 1.1 `AuthRequest` Fallback)**:
-  - Automatically falls back to native `curl -k` SOAP 1.1 `AuthRequest` using `zmlocalconfig` credentials (strictly inside `0600` temp files, zero secrets on argv) if local Zimbra SSL certs fail Java PKIX validation (`CertPathValidatorException`), keeping 0-JVM backups running at wire speed while warning admins to renew via `zmcertmgr viewdeployedcrt`.
+- **Full Backup & Restore Without Valid SSL Certificates (Expired / Self-Signed / HTTP-Only)**:
+  - **Backup**: Automatically falls back to `curl -k` SOAP 1.1 `AuthRequest` (`zmlocalconfig`, `0600` temp file, zero secrets on argv) on Java PKIX errors AND automatically falls back to plain HTTP (`8080`/`80`) when HTTPS (`8443`/`443`) is disabled (`zimbraMailMode=http`).
+  - **Restore**: Automatically switches LDAP writes (`cd`, `ca`, `ma`, `aaa`, `cdl`, `mdl`, `adla`, `adlm`, `csig`, `msig`) to direct LDAP (`zmprov -l`) on Java PKIX errors, flushes `mailboxd` cache via `curl -k` SOAP `FlushCacheRequest`, creates `--mode subfolder` targets via `curl -k` SOAP `CreateFolderRequest`, and imports `.tgz` archives over `curl -k` (HTTPS or HTTP).
 - **~500x Faster Real-Server LDAP & Signature Batch Export**:
   - Fixes a 35-minute hang during LDAP metadata export caused by unanchored `zimbraPrefMailSignature` falsely matching COS default `zimbraPrefMailSignatureStyle` on every account.
   - Batches multi-account signature exports (`gsig`) and account exports (`ga`) into 1 single `zmprov -l -f` JVM invocation (stripping real Zimbra `prov> ` prompt prefixes and redirecting `</dev/null`), reducing 351-account LDAP + signature export from ~36 minutes down to ~15 seconds.

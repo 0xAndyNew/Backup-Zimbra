@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.20
+Version:        0.3.21
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -125,6 +125,12 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.21-1
+- Enable full Backup and Restore on servers without valid SSL certificates (expired/self-signed cert or HTTP-only zimbraMailMode=http)
+- Add zb_zmprov_write with automatic direct-LDAP (zmprov -l) fallback on Java PKIX errors plus curl -k SOAP FlushCacheRequest
+- Add HTTP (8080/80) REST endpoint fallback in zb_resolve_rest_endpoint for both mailbox export and import
+- Add curl -k SOAP CreateFolderRequest fallback for --mode subfolder restore when zmmailbox fails PKIX validation
+
 * Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.20-1
 - Fix 35-minute hang during LDAP metadata export caused by unanchored zimbraPrefMailSignature matching COS default zimbraPrefMailSignatureStyle on every account
 - Batch multi-account signature exports into 1 single zmprov -l -f JVM call instead of spawning 1 JVM per user

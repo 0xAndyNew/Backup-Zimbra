@@ -4,11 +4,13 @@
 # Compatible with Zimbra 8.8.15, 9, and 10 OSE on CentOS/RHEL 7, 8, 9 (Bash 4.2+, curl 7.29+).
 
 ZB_REST_PORT=""
+ZB_REST_SCHEME="https"
 ZB_AUTH_CFG_FILE=""
 ZB_AUTH_TOKEN_TIME=0
 ZB_AUTH_TOKEN_USES=0
 ZB_LAST_EXPORT_ERR=""
 ZB_SOAP_SSL_WARNED=0
+ZB_ZMPROV_USE_LDAP=0
 
 zb_xml_escape() {
     local s="${1-}"
@@ -83,61 +85,226 @@ zb_detect_admin_port() {
     printf '%s' "$ZB_ADMIN_PORT"
 }
 
-zb_detect_rest_port() {
-    if [[ -n "${ZB_REST_PORT:-}" ]]; then
-        printf '%s' "$ZB_REST_PORT"
+# Resolve both ZB_REST_SCHEME (https|http) and ZB_REST_PORT in the caller's shell.
+# Probes HTTPS (8443, 443) first, then automatically falls back to plain HTTP (8080, 80)
+# for servers running without SSL (zimbraMailMode=http).
+zb_resolve_rest_endpoint() {
+    if [[ -n "${ZB_REST_PORT:-}" && -n "${ZB_REST_SCHEME:-}" ]]; then
+        export ZB_REST_PORT ZB_REST_SCHEME
         return 0
     fi
     if [[ -n "${ZB_FORCE_REST_PORT:-}" ]]; then
         ZB_REST_PORT="$ZB_FORCE_REST_PORT"
-        printf '%s' "$ZB_REST_PORT"
+        ZB_REST_SCHEME="${ZB_FORCE_REST_SCHEME:-https}"
+        export ZB_REST_PORT ZB_REST_SCHEME
         return 0
     fi
 
-    local p0 p1 p2 cand srv_host code
+    local p0 p1 p2 hp0 hp1 hp2 cand srv_host code
     srv_host="${ZB_SERVER_HOST:-}"
     [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
     # Mailbox REST UserServlet (/service/home/) is hosted on zimbraMailSSLPort (default 8443)
-    # or zimbraMailProxySSLPort (default 443). zimbraAdminPort (7071) only hosts Admin Console/SOAP
-    # and returns 404 for UserServlet, which would trigger JVM fallback.
+    # or zimbraMailProxySSLPort (default 443), or HTTP zimbraMailPort (8080) / zimbraMailProxyPort (80).
     p0="$(zmprov -l gs "$srv_host" zimbraMailSSLPort 2>/dev/null | awk '/^zimbraMailSSLPort:/ {print $2; exit}')" || true
     p1="$(zmprov -l gcf zimbraMailSSLPort 2>/dev/null | awk '/^zimbraMailSSLPort:/ {print $2; exit}')" || true
     p2="$(zmprov -l gcf zimbraMailProxySSLPort 2>/dev/null | awk '/^zimbraMailProxySSLPort:/ {print $2; exit}')" || true
 
-    local -a candidates=()
-    [[ "$p0" =~ ^[0-9]+$ ]] && candidates+=("$p0")
-    [[ "$p1" =~ ^[0-9]+$ ]] && candidates+=("$p1")
-    candidates+=("8443")
-    [[ "$p2" =~ ^[0-9]+$ ]] && candidates+=("$p2")
-    candidates+=("443")
+    local -a https_cands=()
+    [[ "$p0" =~ ^[0-9]+$ ]] && https_cands+=("$p0")
+    [[ "$p1" =~ ^[0-9]+$ ]] && https_cands+=("$p1")
+    https_cands+=("8443")
+    [[ "$p2" =~ ^[0-9]+$ ]] && https_cands+=("$p2")
+    https_cands+=("443")
 
-    local fallback_cand=""
-    for cand in "${candidates[@]}"; do
-        # Probe /service/home/ endpoint with Host header.
-        # Prefer direct UserServlet responses (200, 400, 401); remember 302/403 only as fallback.
+    local fallback_scheme="" fallback_port=""
+    for cand in "${https_cands[@]}"; do
         code="$(curl -k -s --connect-timeout 3 --max-time 6 -H "Host: ${srv_host}" -o /dev/null -w '%{http_code}' \
             "https://127.0.0.1:${cand}/service/home/" 2>/dev/null || printf '000')"
         if [[ "$code" =~ ^(200|400|401)$ ]]; then
+            ZB_REST_SCHEME="https"
             ZB_REST_PORT="$cand"
-            export ZB_REST_PORT
-            printf '%s' "$ZB_REST_PORT"
+            export ZB_REST_SCHEME ZB_REST_PORT
             return 0
         fi
-        if [[ -z "$fallback_cand" && "$code" =~ ^(302|403)$ ]]; then
-            fallback_cand="$cand"
+        if [[ -z "$fallback_port" && "$code" =~ ^(302|403)$ ]]; then
+            fallback_scheme="https"
+            fallback_port="$cand"
         fi
     done
 
-    if [[ -n "$fallback_cand" ]]; then
-        ZB_REST_PORT="$fallback_cand"
-        export ZB_REST_PORT
-        printf '%s' "$ZB_REST_PORT"
+    # Fallback: probe plain HTTP endpoints (for HTTP-only servers with no SSL certificate)
+    hp0="$(zmprov -l gs "$srv_host" zimbraMailPort 2>/dev/null | awk '/^zimbraMailPort:/ {print $2; exit}')" || true
+    hp1="$(zmprov -l gcf zimbraMailPort 2>/dev/null | awk '/^zimbraMailPort:/ {print $2; exit}')" || true
+    hp2="$(zmprov -l gcf zimbraMailProxyPort 2>/dev/null | awk '/^zimbraMailProxyPort:/ {print $2; exit}')" || true
+
+    local -a http_cands=()
+    [[ "$hp0" =~ ^[0-9]+$ ]] && http_cands+=("$hp0")
+    [[ "$hp1" =~ ^[0-9]+$ ]] && http_cands+=("$hp1")
+    http_cands+=("8080")
+    [[ "$hp2" =~ ^[0-9]+$ ]] && http_cands+=("$hp2")
+    http_cands+=("80")
+
+    for cand in "${http_cands[@]}"; do
+        code="$(curl -s --connect-timeout 3 --max-time 6 -H "Host: ${srv_host}" -o /dev/null -w '%{http_code}' \
+            "http://127.0.0.1:${cand}/service/home/" 2>/dev/null || printf '000')"
+        if [[ "$code" =~ ^(200|400|401)$ ]]; then
+            ZB_REST_SCHEME="http"
+            ZB_REST_PORT="$cand"
+            export ZB_REST_SCHEME ZB_REST_PORT
+            return 0
+        fi
+        if [[ -z "$fallback_port" && "$code" =~ ^(302|403)$ ]]; then
+            fallback_scheme="http"
+            fallback_port="$cand"
+        fi
+    done
+
+    if [[ -n "$fallback_port" ]]; then
+        ZB_REST_SCHEME="$fallback_scheme"
+        ZB_REST_PORT="$fallback_port"
+        export ZB_REST_SCHEME ZB_REST_PORT
         return 0
     fi
 
+    ZB_REST_SCHEME="https"
     ZB_REST_PORT="${p0:-${p1:-8443}}"
-    export ZB_REST_PORT
+    export ZB_REST_SCHEME ZB_REST_PORT
+    return 0
+}
+
+zb_detect_rest_port() {
+    zb_resolve_rest_endpoint
     printf '%s' "$ZB_REST_PORT"
+}
+
+# SSL-resilient wrapper for `zmprov` write commands (cd, ca, ma, aaa, cdl, mdl, adla, adlm, csig, msig).
+# Uses normal SOAP mode first; if local SSL cert fails Java PKIX validation (expired/missing/untrusted),
+# automatically switches to direct LDAP mode (`zmprov -l`) for the rest of the session.
+zb_zmprov_write() {
+    if (( ZB_ZMPROV_USE_LDAP == 1 )); then
+        zmprov -l "$@" </dev/null >/dev/null 2>&1
+        return $?
+    fi
+    local err_f="" rc=0 err_txt=""
+    err_f="$(mktemp "$ZB_RUN_DIR/.zmp_werr.XXXXXX" 2>/dev/null || printf '')"
+    if [[ -n "$err_f" ]]; then
+        if zmprov "$@" </dev/null >/dev/null 2>"$err_f"; then
+            rm -f -- "$err_f"
+            return 0
+        else
+            rc=$?
+        fi
+        err_txt="$(head -n 3 "$err_f" 2>/dev/null | tr '\r\n' ' ' || true)"
+        rm -f -- "$err_f"
+        if [[ "$err_txt" == *PKIX* || "$err_txt" == *SSLHandshakeException* || "$err_txt" == *CertPathValidatorException* || "$err_txt" == *CertificateException* || "$err_txt" == *ConnectException* ]]; then
+            ZB_ZMPROV_USE_LDAP=1
+            zb_log "WARNING: zmprov SOAP failed due to local SSL/PKIX error; switching LDAP restore writes to direct LDAP mode (zmprov -l)."
+            zmprov -l "$@" </dev/null >/dev/null 2>&1
+            return $?
+        fi
+        return "$rc"
+    fi
+    zmprov "$@" </dev/null >/dev/null 2>&1
+}
+
+# Flush Zimbra mailboxd in-memory LDAP cache over curl -k SOAP 1.1 (no Java PKIX dependency)
+# so accounts/domains/statuses modified via `zmprov -l` are immediately visible to mailboxd.
+zb_flush_zimbra_cache_soap() {
+    local admin_tok=""
+    if [[ -n "${ZB_AUTH_CFG_FILE:-}" && -f "$ZB_AUTH_CFG_FILE" ]]; then
+        admin_tok="$(awk -F'ZM_ADMIN_AUTH_TOKEN=' 'NF>1 { split($2, a, ";"); gsub(/[" \t\r\n]/, "", a[1]); print a[1]; exit }' "$ZB_AUTH_CFG_FILE" 2>/dev/null || true)"
+    fi
+    [[ -n "$admin_tok" ]] || admin_tok="$(zb_fetch_raw_admin_token 2>/dev/null || true)"
+    [[ -n "$admin_tok" ]] || return 0
+
+    local admin_port srv_host
+    admin_port="$(zb_detect_admin_port)"
+    srv_host="${ZB_SERVER_HOST:-}"
+    [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
+    zb_ensure_state_dirs 2>/dev/null || return 0
+
+    local scfg="" sreq=""
+    scfg="$(mktemp "$ZB_RUN_DIR/.fc_cfg.XXXXXX" 2>/dev/null || printf '')"
+    sreq="$(mktemp "$ZB_RUN_DIR/.fc_req.XXXXXX" 2>/dev/null || printf '')"
+    [[ -n "$scfg" && -n "$sreq" ]] || { rm -f -- "$scfg" "$sreq"; return 0; }
+    chmod 600 "$scfg" "$sreq"
+    {
+        printf '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">'
+        printf '<soap:Header><context xmlns="urn:zimbra"><authToken>%s</authToken></context></soap:Header>' "$admin_tok"
+        printf '<soap:Body><FlushCacheRequest xmlns="urn:zimbraAdmin"><cache type="account,domain,cos,group"/></FlushCacheRequest></soap:Body>'
+        printf '</soap:Envelope>'
+    } > "$sreq"
+    {
+        printf 'insecure\n'
+        printf 'silent\n'
+        printf 'header = "Host: %s"\n' "$srv_host"
+        printf 'header = "Content-Type: text/xml; charset=utf-8"\n'
+        printf 'header = "SOAPAction: \"\""\n'
+        printf 'data-binary = "@%s"\n' "$sreq"
+    } > "$scfg"
+
+    local fresp=""
+    fresp="$(curl -K "$scfg" --connect-timeout 5 --max-time 15 \
+        "https://127.0.0.1:${admin_port}/service/admin/soap" 2>/dev/null || true)"
+    if [[ -z "$fresp" && -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
+        curl -K "$scfg" --connect-timeout 5 --max-time 15 \
+            "https://${srv_host}:${admin_port}/service/admin/soap" >/dev/null 2>&1 || true
+    fi
+    rm -f -- "$scfg" "$sreq"
+    return 0
+}
+
+# Create destination mailbox subfolder via curl -k SOAP 1.1 CreateFolderRequest (bypasses Java PKIX)
+zb_create_mailbox_subfolder_soap() {
+    local user_tok="$1" subfolder_path="$2" rest_scheme="$3" port="$4" srv_host="$5"
+    [[ -n "$user_tok" && -n "$subfolder_path" ]] || return 1
+    zb_ensure_state_dirs 2>/dev/null || return 1
+
+    local parent_id="1" seg esc_seg scfg="" sreq="" resp="" new_id=""
+    local -a segs=()
+    IFS='/' read -r -a segs <<< "$subfolder_path"
+    for seg in "${segs[@]}"; do
+        [[ -n "$seg" ]] || continue
+        esc_seg="$(zb_xml_escape "$seg")"
+        scfg="$(mktemp "$ZB_RUN_DIR/.cf_cfg.XXXXXX" 2>/dev/null || printf '')"
+        sreq="$(mktemp "$ZB_RUN_DIR/.cf_req.XXXXXX" 2>/dev/null || printf '')"
+        [[ -n "$scfg" && -n "$sreq" ]] || { rm -f -- "$scfg" "$sreq"; return 1; }
+        chmod 600 "$scfg" "$sreq"
+        {
+            printf '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">'
+            printf '<soap:Header><context xmlns="urn:zimbra"><authToken>%s</authToken></context></soap:Header>' "$user_tok"
+            printf '<soap:Body><CreateFolderRequest xmlns="urn:zimbraMail"><folder l="%s" name="%s" fie="1"/></CreateFolderRequest></soap:Body>' "$parent_id" "$esc_seg"
+            printf '</soap:Envelope>'
+        } > "$sreq"
+        {
+            printf 'insecure\n'
+            printf 'silent\n'
+            printf 'header = "Host: %s"\n' "$srv_host"
+            printf 'header = "Content-Type: text/xml; charset=utf-8"\n'
+            printf 'header = "SOAPAction: \"\""\n'
+            printf 'data-binary = "@%s"\n' "$sreq"
+        } > "$scfg"
+
+        resp="$(curl -K "$scfg" --connect-timeout 5 --max-time 15 \
+            "${rest_scheme}://127.0.0.1:${port}/service/soap" 2>/dev/null || true)"
+        if [[ -z "$resp" && -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
+            resp="$(curl -K "$scfg" --connect-timeout 5 --max-time 15 \
+                "${rest_scheme}://${srv_host}:${port}/service/soap" 2>/dev/null || true)"
+        fi
+        rm -f -- "$scfg" "$sreq"
+
+        new_id="$(awk '
+            match($0, /<folder[^>]*id="[^"]+"/) {
+                s = substr($0, RSTART, RLENGTH)
+                if (match(s, /id="[^"]+"/)) {
+                    print substr(s, RSTART + 4, RLENGTH - 5)
+                    exit
+                }
+            }
+        ' <<< "$resp" || true)"
+        [[ -n "$new_id" ]] && parent_id="$new_id"
+    done
+    return 0
 }
 
 zb_cleanup_auth_token() {
@@ -805,11 +972,13 @@ zb_export_mailbox_archive() {
         rest_query="/?fmt=tgz&query=after:${epoch_ms}"
     fi
 
-    local port attempt=1 http_code="" ok=0 empty_delta=0 entry_cnt=""
+    local port rest_scheme attempt=1 http_code="" ok=0 empty_delta=0 entry_cnt=""
     local cur_auth_cfg="$auth_cfg" priv_auth_cfg="" uauth_cfg=""
     local last_http_code="" last_zmm_err="" zmm_rc=0
     ZB_LAST_EXPORT_ERR=""
-    port="$(zb_detect_rest_port)"
+    zb_resolve_rest_endpoint
+    port="$ZB_REST_PORT"
+    rest_scheme="${ZB_REST_SCHEME:-https}"
 
     local srv_host=""
     srv_host="${ZB_SERVER_HOST:-}"
@@ -847,12 +1016,12 @@ zb_export_mailbox_archive() {
         if [[ -n "$cur_auth_cfg" && -f "$cur_auth_cfg" ]]; then
             http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
                 --connect-timeout 30 --max-time 7200 \
-                "https://127.0.0.1:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
+                "${rest_scheme}://127.0.0.1:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
             if [[ "$http_code" == "000" && -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
                 rm -f -- "$out_tgz"
                 http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
                     --connect-timeout 30 --max-time 7200 \
-                    "https://${srv_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
+                    "${rest_scheme}://${srv_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
             fi
             if [[ "$http_code" == "401" ]]; then
                 local fresh_tok=""
@@ -883,7 +1052,7 @@ zb_export_mailbox_archive() {
                         rm -f -- "$out_tgz"
                         http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
                             --connect-timeout 30 --max-time 7200 \
-                            "https://127.0.0.1:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
+                            "${rest_scheme}://127.0.0.1:${port}/service/home/${email}${rest_query}" 2>/dev/null || printf '000')"
                     fi
                 fi
             fi
@@ -1015,6 +1184,21 @@ zb_import_mailbox_archive() {
         return 1
     fi
 
+    local port rest_scheme http_code=""
+    zb_resolve_rest_endpoint
+    port="$ZB_REST_PORT"
+    rest_scheme="${ZB_REST_SCHEME:-https}"
+
+    local srv_host=""
+    srv_host="${ZB_SERVER_HOST:-}"
+    [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
+
+    local admin_tok="" user_tok="" uauth_cfg=""
+    if zb_ensure_auth_cfg 0 && [[ -n "${ZB_AUTH_CFG_FILE:-}" && -f "$ZB_AUTH_CFG_FILE" ]]; then
+        admin_tok="$(awk -F'ZM_ADMIN_AUTH_TOKEN=' 'NF>1 { split($2, a, ";"); gsub(/[" \t\r\n]/, "", a[1]); print a[1]; exit }' "$ZB_AUTH_CFG_FILE" 2>/dev/null || true)"
+    fi
+    user_tok="$(zb_fetch_delegated_token "$dest_email" "$admin_tok" 2>/dev/null || true)"
+
     local rest_path="/?fmt=tgz&resolve=skip"
     case "$mode" in
         skip) rest_path="/?fmt=tgz&resolve=skip" ;;
@@ -1029,7 +1213,9 @@ zb_import_mailbox_archive() {
             }
             local cf_marker="$ZB_RUN_DIR/.cf_${dest_email//[^A-Za-z0-9]/_}_${subfolder_name//[^A-Za-z0-9]/_}"
             if [[ ! -f "$cf_marker" ]]; then
-                zb_run_zmmailbox_throttled -z -m "$dest_email" cf "/$subfolder_name" </dev/null >/dev/null 2>&1 || true
+                if ! zb_run_zmmailbox_throttled -z -m "$dest_email" cf "/$subfolder_name" </dev/null >/dev/null 2>&1; then
+                    zb_create_mailbox_subfolder_soap "$user_tok" "$subfolder_name" "$rest_scheme" "$port" "$srv_host" || true
+                fi
                 touch "$cf_marker" 2>/dev/null || true
             fi
             rest_path="/${subfolder_name}?fmt=tgz&resolve=skip"
@@ -1040,13 +1226,7 @@ zb_import_mailbox_archive() {
             ;;
     esac
 
-    local port http_code=""
-    port="$(zb_detect_rest_port)"
-
-    local user_tok="" srv_host="" uauth_cfg=""
-    user_tok="$(zb_fetch_delegated_token "$dest_email" 2>/dev/null || true)"
     if [[ -n "$user_tok" ]]; then
-        srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
         uauth_cfg="$(mktemp "$ZB_RUN_DIR/.uimport.XXXXXX" 2>/dev/null || printf '')"
         if [[ -n "$uauth_cfg" ]]; then
             chmod 600 "$uauth_cfg"
@@ -1058,7 +1238,12 @@ zb_import_mailbox_archive() {
             } > "$uauth_cfg"
             http_code="$(curl -K "$uauth_cfg" -w '%{http_code}' -o /dev/null \
                 --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
-                "https://127.0.0.1:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null || printf '000')"
+                "${rest_scheme}://127.0.0.1:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null || printf '000')"
+            if [[ "$http_code" == "000" && -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
+                http_code="$(curl -K "$uauth_cfg" -w '%{http_code}' -o /dev/null \
+                    --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
+                    "${rest_scheme}://${srv_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null || printf '000')"
+            fi
             rm -f -- "$uauth_cfg"
             if [[ "$http_code" == "200" || "$http_code" == "204" ]]; then
                 return 0
@@ -1069,11 +1254,16 @@ zb_import_mailbox_archive() {
     if zb_ensure_auth_cfg 0; then
         http_code="$(curl -K "$ZB_AUTH_CFG_FILE" -w '%{http_code}' -o /dev/null \
             --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
-            "https://127.0.0.1:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null || printf '000')"
+            "${rest_scheme}://127.0.0.1:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null || printf '000')"
+        if [[ "$http_code" == "000" && -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
+            http_code="$(curl -K "$ZB_AUTH_CFG_FILE" -w '%{http_code}' -o /dev/null \
+                --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
+                "${rest_scheme}://${srv_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null || printf '000')"
+        fi
         if [[ "$http_code" == "401" ]] && zb_ensure_auth_cfg 1; then
             http_code="$(curl -K "$ZB_AUTH_CFG_FILE" -w '%{http_code}' -o /dev/null \
                 --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
-                "https://127.0.0.1:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null || printf '000')"
+                "${rest_scheme}://127.0.0.1:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null || printf '000')"
         fi
         if [[ "$http_code" == "200" || "$http_code" == "204" ]]; then
             return 0
