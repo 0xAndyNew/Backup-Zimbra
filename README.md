@@ -1,4 +1,4 @@
-# Zimbra Backup & Restore (`zimbra-backup` v0.3.31)
+# Zimbra Backup & Restore (`zimbra-backup` v0.3.32)
 
 [![Release](https://img.shields.io/github/v/release/0xAndyNew/Backup-Zimbra?color=brightgreen&label=Release)](https://github.com/0xAndyNew/Backup-Zimbra/releases)
 [![CI](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml)
@@ -8,7 +8,7 @@
 [![Packages](https://img.shields.io/badge/Packages-RPM_%7C_DEB-success.svg)]()
 [![Bash](https://img.shields.io/badge/Bash-4.2%2B-lightgrey.svg)]()
 [![Encoding](https://img.shields.io/badge/Encoding-100%25_Pure_7--bit_ASCII-brightgreen.svg)]()
-[![Tests](https://img.shields.io/badge/Tests-425%2F425_Passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-426%2F426_Passing-brightgreen.svg)]()
 
 > 🌐 **[English Documentation](README_EN.md)** | **[Tài liệu Tiếng Việt](README.md)** | **[Hướng dẫn sử dụng chi tiết từng bước](HUONG_DAN_SU_DUNG.md)**
 
@@ -22,13 +22,13 @@ Bộ công cụ đóng gói `.rpm` và `.deb` hợp nhất chuyên nghiệp dàn
 
 ### 1. Trên RHEL / CentOS / Rocky Linux / AlmaLinux (7, 8, 9):
 ```bash
-curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.31/zimbra-backup-0.3.31-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
+curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.32/zimbra-backup-0.3.32-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
 ```
 *(Cài đặt trực tiếp gói đơn qua `rpm -Uvh`, hoàn toàn không động tới repo hệ điều hành hay bất kỳ lệnh cập nhật hệ thống nào).*
 
 ### 2. Trên Ubuntu 18.04 / 20.04 / 22.04 LTS (Debian):
 ```bash
-curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.31/zimbra-backup_0.3.31-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
+curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.32/zimbra-backup_0.3.32-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
 ```
 *(Tuyệt đối không chạy `apt update` hay cập nhật hệ điều hành trên máy chủ Zimbra; từ v0.3.18 gói DEB chỉ phụ thuộc `mawk | gawk` có sẵn mặc định trên Ubuntu nên `dpkg -i` cài thành công ngay không cần `apt`).*
 
@@ -65,7 +65,7 @@ sudo dpkg -P zimbra-backup
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.31) - mail.domain.com
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.32) - mail.domain.com
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -89,7 +89,7 @@ Select [0-10]:
 
 ## 📊 Bảng so sánh tính năng vượt trội
 
-| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.31 |
+| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.32 |
 |---|:---:|:---:|:---:|
 | **Chi phí bản quyền** | Miễn phí | Rất đắt đỏ theo năm | **100% Miễn phí & Open Source (MIT)** |
 | **Gói cài đặt chuẩn OS** | ❌ Không có (file rời) | Có | **✅ Đầy đủ gói RPM & DEB** |
@@ -111,11 +111,11 @@ Select [0-10]:
 
 ---
 
-## 🌟 Điểm nổi bật trong phiên bản v0.3.31
+## 🌟 Điểm nổi bật trong phiên bản v0.3.32
 
-1. **Menu 4 (Restore from Disk) & Menu 5 (Restore from FTP / SFTP — Hỗ Trợ Mọi Thư Mục, File Giải Nén & .tgz Rời)**:
+1. **Menu 4 (Restore from Disk) & Menu 5 (Restore from FTP / SFTP — 4 Bước Trực Quan: Kết nối -> Duyệt Thư Mục -> Quét File -> Chọn Thư Mục Lưu & Restore)**:
    - **Restore from Disk (`Menu 4`)**: Bỏ menu cấu hình phụ rườm rà — chọn thẳng thư mục bất kỳ trên ổ đĩa/NAS/USB, quét danh sách snapshot (bao gồm cả backup 1 account) rồi chọn **Restore Full** hoặc **chọn đúng Account(s)** cần khôi phục (hỗ trợ lọc từ khóa & chọn dải số `1-3`).
-   - **Restore from FTP / SFTP (`Menu 5`)**: Kết nối tới Global FTP, cấu hình FTP của Job, hoặc nhập server FTP/SFTP thủ công; tự động duyệt sâu thư mục con (kể cả thư mục Job `/<JOB_ID>/` hay tên bất kỳ), có danh sách duyệt thư mục theo số thứ tự khi trống; hỗ trợ cả **gói `.tar`/`.tar.gz`** (kèm chuỗi incremental), **thư mục snapshot đã giải nén**, lẫn **thư mục chỉ chứa file `.tgz` hộp thư (`user@domain.com.tgz`)**, tải về staging tạm trên đĩa server Zimbra và khôi phục Full hoặc từng Account; giữ nguyên màn hình Menu 1..10 khi gặp lỗi/nhập sai.
+   - **Restore from FTP / SFTP (`Menu 5`)**: Tách rõ ràng 4 bước: **(1) Kết nối FTP/SFTP** → **(2) Xem & chọn trực tiếp thư mục trên server FTP** (hiển thị sẵn thư mục con & danh sách file đang có trên FTP) → **(3) Quét & hiển thị chi tiết bản backup** (hỗ trợ gói `.tar`/`.tar.gz`, thư mục giải nén `[unpacked]` lẫn thư mục chỉ chứa `.tgz` rời) → **(4) Chọn thư mục tải về trên server Zimbra & Restore** Full hoặc từng Account; giữ nguyên màn hình Menu 1..10 khi gặp lỗi/nhập sai.
 2. **Sao Lưu & Khôi Phục Tài Khoản Lẻ 1 Chạm (`Menu 2 -> 3` & `Menu 3 -> Restore Account`)**:
    - **Backup lẻ (`Menu 2 -> 3`)**: Bấm **Enter** xổ toàn bộ danh sách tài khoản trên Zimbra (tự loại bỏ tài khoản hệ thống & DL), lọc theo từ khóa/domain, chọn bằng số hoặc dải số (`1,3,5` hoặc `1-3`).
    - **Restore lẻ (`Menu 3`)**: Chọn trực tiếp mục đánh số **`<N>) Restore Account`** (`/home/backup/account`) ngay trong Menu 3 mà không cần gõ lại đường dẫn, tự nhận diện tài khoản đơn và giữ đầy đủ tùy chọn đổi email đích / subfolder / dry-run.

@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.31
+Version:        0.3.32
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -122,6 +122,9 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Tue Dec 01 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.32-1
+- Redesign Menu 5 FTP/SFTP wizard into a 4-step workflow: (1) Connect first (credentials/SSL only), (2) Interactive remote FTP folder & file browser, (3) Scan and display backup catalog details, (4) Choose local Zimbra server download folder & restore
+
 * Tue Dec 01 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.31-1
 - Add flexible FTP/SFTP recursive folder discovery (up to depth 3), interactive subfolder browser, chroot/SFTP cwd_denied hint, unpacked snapshot dir download/restore, and raw mailbox .tgz folder staging support in lib/restore.sh and lib/tui.sh
 

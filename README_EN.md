@@ -1,4 +1,4 @@
-# Zimbra Backup & Restore (`zimbra-backup` v0.3.31)
+# Zimbra Backup & Restore (`zimbra-backup` v0.3.32)
 
 [![Release](https://img.shields.io/github/v/release/0xAndyNew/Backup-Zimbra?color=brightgreen&label=Release)](https://github.com/0xAndyNew/Backup-Zimbra/releases)
 [![CI](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml)
@@ -8,7 +8,7 @@
 [![Packages](https://img.shields.io/badge/Packages-RPM_%7C_DEB-success.svg)]()
 [![Bash](https://img.shields.io/badge/Bash-4.2%2B-lightgrey.svg)]()
 [![Encoding](https://img.shields.io/badge/Encoding-100%25_Pure_7--bit_ASCII-brightgreen.svg)]()
-[![Tests](https://img.shields.io/badge/Tests-425%2F425_Passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-426%2F426_Passing-brightgreen.svg)]()
 
 > 🌐 **[English Documentation](README_EN.md)** | **[Tài liệu Tiếng Việt](README.md)** | **[Hướng dẫn sử dụng chi tiết (VI)](HUONG_DAN_SU_DUNG.md)**
 
@@ -22,13 +22,13 @@ Works for both **Fresh Installation** and **Upgrading** from an older release (a
 
 ### 1. On RHEL / CentOS / Rocky Linux / AlmaLinux (7, 8, 9):
 ```bash
-curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.31/zimbra-backup-0.3.31-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
+curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.32/zimbra-backup-0.3.32-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
 ```
 *(Installs only the single RPM package directly via `rpm -Uvh`; never refreshes OS repos or triggers any system-wide updates).*
 
 ### 2. On Ubuntu 18.04 / 20.04 / 22.04 LTS (Debian):
 ```bash
-curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.31/zimbra-backup_0.3.31-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
+curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.32/zimbra-backup_0.3.32-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
 ```
 *(Never run `apt update` or OS updates on Zimbra servers; starting from v0.3.18 the DEB depends only on `mawk | gawk`, pre-installed on Ubuntu, so `dpkg -i` succeeds immediately with zero `apt` invocations).*
 
@@ -65,7 +65,7 @@ sudo dpkg -P zimbra-backup
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.31) - mail.domain.com
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.32) - mail.domain.com
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -89,7 +89,7 @@ Select [0-10]:
 
 ## 📊 Feature Comparison Matrix
 
-| Core Feature | Generic Shell Scripts | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.31 |
+| Core Feature | Generic Shell Scripts | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.32 |
 |---|:---:|:---:|:---:|
 | **License Cost** | Free | High Annual Subscription | **100% Free & Open Source (MIT)** |
 | **Native Packages** | ❌ None (scattered files) | Included | **✅ Native RPM & DEB packages** |
@@ -111,11 +111,11 @@ Select [0-10]:
 
 ---
 
-## 🌟 Highlights in Version v0.3.31
+## 🌟 Highlights in Version v0.3.32
 
-1. **Streamlined TUI Menu 4 (Restore from Disk) & Menu 5 (Restore from FTP / SFTP — Arbitrary Folders, Unpacked Snapshots & Raw `.tgz`)**:
+1. **Streamlined TUI Menu 4 (Restore from Disk) & 4-Step Menu 5 (Restore from FTP / SFTP)**:
    - **Restore from Disk (`Menu 4`)**: Removes the multi-option config submenu — directly pick any local/mounted directory (`NAS`, `USB`, `full`, `incremental`, `account`, or legacy folders), then choose **Restore Full** or **Select Specific Account(s)** (with keyword filter and `1-3` range selection).
-   - **Restore from FTP / SFTP (`Menu 5`)**: Connect via Global FTP, per-Job FTP, or manual FTP/SFTP server input; automatically scans nested job/arbitrary directories (depth 3) with a numbered subfolder browser and clear chroot/SFTP path hints; restores **`.tar`/`.tar.gz` packages** (including full incremental chains), **unpacked snapshot folders** (`manifest` or `accounts/active_accounts.txt` + `mailboxes/`), and **plain folders of direct `.tgz` mailbox files** (`user@domain.com.tgz`) safely into local staging; keeps every menu (1-10) sticky across errors or cancels.
+   - **Restore from FTP / SFTP (`Menu 5`)**: Guides clearly through **(1) Connect** (credentials/SSL only) → **(2) Browse & Pick Folder ON FTP Server** (shows live subfolders & files immediately after connecting) → **(3) Scan & Inspect Discovered Backups** (`.tar`/`.tar.gz` chains, `[unpacked]` snapshot dirs, and plain `files(.tgz)` mailbox folders) → **(4) Pick Local Download Folder ON THIS Zimbra Server & Restore**; keeps every menu (1-10) sticky across errors or cancels.
 2. **1-Touch Ad-hoc Account Backup & Restore (`Menu 2 -> 3` & `Menu 3 -> Restore Account`)**:
    - **Ad-hoc Backup (`Menu 2 -> 3`)**: Press Enter to list all live Zimbra accounts (excluding system/DL entries), filter by keyword/domain, and select by numbers/ranges (`1,3,5` or `1-3`).
    - **Ad-hoc Restore (`Menu 3`)**: Select numbered **`<N>) Restore Account`** (`/home/backup/account`) directly inside Menu 3 with automatic single-account selection while keeping destination redirect, conflict mode, and dry-run prompts.

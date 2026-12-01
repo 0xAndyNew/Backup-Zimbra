@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.31"
+    version = "0.3.32"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -89,6 +89,8 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **Intuitive 4-Step FTP/SFTP Restore Workflow (Menu 5)**:
+  - Splits Menu 5 into four explicit steps: **(1) Connect** (protocol/host/port/user/password/SSL only) → **(2) Browse & Pick Folder ON FTP Server** (shows live subfolders & files immediately after connecting so you never guess or re-enter paths blindly) → **(3) Scan & Inspect Discovered Backups** (`NO.`, `JOB`, `TYPE`, `CREATED`, `USERS`, `SIZE`) → **(4) Pick Local Staging Folder ON THIS Zimbra Server & Restore**.
 - **Flexible FTP/SFTP Folder Discovery, Subfolder Browser & Unpacked / Raw-`.tgz` Restore (Menu 5)**:
   - Automatically scans nested FTP/SFTP subfolders up to depth 3 (including custom job folders `/<job-id>/full/`, `/<job-id>/incremental/`, or arbitrary named folders) instead of stopping at hardcoded top-level paths.
   - Supports restoring both **unpacked backup snapshot directories** on FTP (`manifest` or legacy `accounts/active_accounts.txt` + `mailboxes/`) and **plain folders containing direct mailbox `.tgz` files** (`user@domain.com.tgz` without `manifest` / `incremental/` / `account/` folders).
@@ -128,7 +130,7 @@ def main():
 - **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 9)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **425/425** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **426/426** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`

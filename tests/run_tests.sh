@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end automated test suite for zimbra-backup v0.3.31
+# End-to-end automated test suite for zimbra-backup v0.3.32
 # Uses mock Zimbra CLI + REST + crontab + mountpoint binaries — safe to run on Windows Git Bash or Linux without root.
 
 set -Eeuo pipefail
@@ -402,7 +402,7 @@ if [[ "$pos_url" == https://github.com/*/releases/latest ]]; then
         exit 22
     fi
     [[ -n "$out_file" && "$out_file" != "/dev/null" ]] && : > "$out_file"
-    [[ -n "$write_fmt" ]] && printf '%s' "${MOCK_GH_LATEST_TAG_URL:-https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.32}"
+    [[ -n "$write_fmt" ]] && printf '%s' "${MOCK_GH_LATEST_TAG_URL:-https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.33}"
     exit 0
 fi
 
@@ -567,7 +567,7 @@ export ZB_FORCE_REST_PORT=8443
 
 ZB_CMD="$REPO_ROOT/bin/zimbra-backup"
 ver_out="$("$ZB_CMD" --version)"
-assert_contains "$ver_out" "zimbra-backup 0.3.31" "Phiên bản CLI hiển thị đúng zimbra-backup 0.3.31"
+assert_contains "$ver_out" "zimbra-backup 0.3.32" "Phiên bản CLI hiển thị đúng zimbra-backup 0.3.32"
 
 printf '\n=== 2. Kiểm tra khởi tạo (init) & Chặn đường dẫn chưa mount / symlink ===\n'
 status_before_init="$("$ZB_CMD" status)"
@@ -1711,13 +1711,13 @@ assert_contains "$cat_ffi" "ffi-incr(#" "Catalog hiển thị đúng nhãn ffi-i
 cat_sfb="$("$ZB_CMD" backup list --job job-sfb)"
 assert_contains "$cat_sfb" "synth-full" "Catalog hiển thị đúng nhãn synth-full cho SFB"
 
-printf '\n=== 20. Kiểm tra Check & Auto-Update phiên bản (v0.3.31) ===\n'
+printf '\n=== 20. Kiểm tra Check & Auto-Update phiên bản (v0.3.32) ===\n'
 
 mkdir -p "$MOCK_DATA/update"
 export MOCK_RPM_VER_FILE="$TEST_TMP/mock_rpm_ver.txt"
 export MOCK_DEB_VER_FILE="$TEST_TMP/mock_deb_ver.txt"
-printf '0.3.31-1\n' > "$MOCK_RPM_VER_FILE"
-printf '0.3.31-1\n' > "$MOCK_DEB_VER_FILE"
+printf '0.3.32-1\n' > "$MOCK_RPM_VER_FILE"
+printf '0.3.32-1\n' > "$MOCK_DEB_VER_FILE"
 
 cat > "$MOCK_BIN/rpm" <<'EOF'
 #!/usr/bin/env bash
@@ -1795,39 +1795,39 @@ chmod +x "$MOCK_BIN/dpkg"
 ) && pass "zb_version_compare xử lý chuẩn VERSION-RELEASE (bao gồm 0.3.17-2 < 0.3.17-10 và hậu tố .el7)" \
   || fail "zb_version_compare trả kết quả sai"
 
-# Tạo fixture gói giả cho v0.3.31 và v0.3.32 + SHA256SUMS + JSON API
-printf 'mock-rpm-0.3.32-1-payload\n' > "$MOCK_DATA/update/zimbra-backup-0.3.32-1.noarch.rpm"
-printf 'mock-deb-0.3.32-1-payload\n' > "$MOCK_DATA/update/zimbra-backup_0.3.32-1_all.deb"
-rpm19_sha="$(sha256sum "$MOCK_DATA/update/zimbra-backup-0.3.32-1.noarch.rpm" | awk '{print $1}')"
-deb19_sha="$(sha256sum "$MOCK_DATA/update/zimbra-backup_0.3.32-1_all.deb" | awk '{print $1}')"
+# Tạo fixture gói giả cho v0.3.32 và v0.3.33 + SHA256SUMS + JSON API
+printf 'mock-rpm-0.3.33-1-payload\n' > "$MOCK_DATA/update/zimbra-backup-0.3.33-1.noarch.rpm"
+printf 'mock-deb-0.3.33-1-payload\n' > "$MOCK_DATA/update/zimbra-backup_0.3.33-1_all.deb"
+rpm19_sha="$(sha256sum "$MOCK_DATA/update/zimbra-backup-0.3.33-1.noarch.rpm" | awk '{print $1}')"
+deb19_sha="$(sha256sum "$MOCK_DATA/update/zimbra-backup_0.3.33-1_all.deb" | awk '{print $1}')"
 
 cat > "$MOCK_DATA/update/SHA256SUMS" <<EOF
-${rpm19_sha}  zimbra-backup-0.3.32-1.noarch.rpm
-${deb19_sha}  zimbra-backup_0.3.32-1_all.deb
+${rpm19_sha}  zimbra-backup-0.3.33-1.noarch.rpm
+${deb19_sha}  zimbra-backup_0.3.33-1_all.deb
 EOF
 
 cat > "$MOCK_DATA/update/latest.json" <<EOF
 {
-  "tag_name": "v0.3.32",
-  "html_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.32",
-  "published_at": "2026-12-01T14:00:00Z",
-  "body": "### Package Checksums (SHA-256)\n- \`zimbra-backup-0.3.32-1.noarch.rpm\`: \`${rpm19_sha}\`\n- \`zimbra-backup_0.3.32-1_all.deb\`: \`${deb19_sha}\`",
+  "tag_name": "v0.3.33",
+  "html_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.33",
+  "published_at": "2026-12-01T15:00:00Z",
+  "body": "### Package Checksums (SHA-256)\n- \`zimbra-backup-0.3.33-1.noarch.rpm\`: \`${rpm19_sha}\`\n- \`zimbra-backup_0.3.33-1_all.deb\`: \`${deb19_sha}\`",
   "assets": [
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.32/zimbra-backup-0.3.32-1.noarch.rpm"},
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.32/zimbra-backup_0.3.32-1_all.deb"},
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.32/SHA256SUMS"}
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/zimbra-backup-0.3.33-1.noarch.rpm"},
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/zimbra-backup_0.3.33-1_all.deb"},
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/SHA256SUMS"}
   ]
 }
 EOF
 
 cat > "$MOCK_DATA/update/latest_same.json" <<'EOF'
 {
-  "tag_name": "v0.3.31",
-  "html_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.31",
+  "tag_name": "v0.3.32",
+  "html_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.32",
   "published_at": "2026-12-01T10:00:00Z",
   "assets": [
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.31/zimbra-backup-0.3.31-1.noarch.rpm"},
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.31/zimbra-backup_0.3.31-1_all.deb"}
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.32/zimbra-backup-0.3.32-1.noarch.rpm"},
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.32/zimbra-backup_0.3.32-1_all.deb"}
   ]
 }
 EOF
@@ -1842,7 +1842,7 @@ same_rc=0
 same_out="$(MOCK_GH_JSON="$MOCK_DATA/update/latest_same.json" "$ZB_CMD" update --check)" || same_rc=$?
 (( same_rc == 0 )) && pass "update --check trả về mã 0 khi đã ở bản mới nhất" \
     || fail "update --check phải trả về 0 khi mới nhất (thực tế: $same_rc)"
-assert_contains "$same_out" "latest version (0.3.31-1)" "update --check báo đúng đã ở bản mới nhất"
+assert_contains "$same_out" "latest version (0.3.32-1)" "update --check báo đúng đã ở bản mới nhất"
 assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "update --check không cài đặt khi đã mới nhất"
 
 # 20c. --check khi có bản mới (exit 10, không cài)
@@ -1851,7 +1851,7 @@ avail_rc=0
 avail_out="$("$ZB_CMD" update --check)" || avail_rc=$?
 (( avail_rc == 10 )) && pass "update --check trả về mã 10 khi có bản mới hơn" \
     || fail "update --check phải trả về 10 khi có bản mới (thực tế: $avail_rc)"
-assert_contains "$avail_out" "Update available: 0.3.31-1 -> 0.3.32-1" "update --check hiển thị rõ phiên bản cũ -> mới"
+assert_contains "$avail_out" "Update available: 0.3.32-1 -> 0.3.33-1" "update --check hiển thị rõ phiên bản cũ -> mới"
 assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "update --check tuyệt đối không tự cài gói"
 
 # 20d. Không có TTY và không truyền --yes -> từ chối tự cài (exit 10)
@@ -1876,14 +1876,14 @@ assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Mặc định Enter khô
 : > "$MOCK_LOG"
 yes_out="$(ZB_TEST_INTERACTIVE_PIPE=1 "$ZB_CMD" update <<< "y")"
 assert_contains "$yes_out" "Verified SHA-256 checksum ($rpm19_sha)" "Xác minh đúng SHA-256 trước khi cài"
-assert_contains "$yes_out" "Successfully updated zimbra-backup: 0.3.31-1 -> 0.3.32-1" "Báo cập nhật thành công phiên bản mới"
+assert_contains "$yes_out" "Successfully updated zimbra-backup: 0.3.32-1 -> 0.3.33-1" "Báo cập nhật thành công phiên bản mới"
 assert_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Chạy rpm -Uvh khi người dùng xác nhận Yes"
-[[ "$(cat "$MOCK_RPM_VER_FILE")" == "0.3.32-1" ]] \
-    && pass "Phiên bản RPM sau nâng cấp đạt 0.3.32-1" \
+[[ "$(cat "$MOCK_RPM_VER_FILE")" == "0.3.33-1" ]] \
+    && pass "Phiên bản RPM sau nâng cấp đạt 0.3.33-1" \
     || fail "Phiên bản RPM sau nâng cấp không khớp"
 
 # 20g. Checksum sai -> từ chối cài gói
-printf '0.3.31-1\n' > "$MOCK_RPM_VER_FILE"
+printf '0.3.32-1\n' > "$MOCK_RPM_VER_FILE"
 : > "$MOCK_LOG"
 bad_sha_rc=0
 bad_sha_out="$(MOCK_GH_BAD_SHA=1 "$ZB_CMD" update --yes 2>&1)" || bad_sha_rc=$?
@@ -1895,12 +1895,12 @@ assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Không chạy rpm -Uvh k
 # 20h. Fallback khi GitHub API lỗi (rate-limit) -> dùng redirect /releases/latest + SHA256SUMS
 : > "$MOCK_LOG"
 fb_out="$(MOCK_GH_API_FAIL=1 "$ZB_CMD" update --yes)"
-assert_contains "$fb_out" "Successfully updated zimbra-backup: 0.3.31-1 -> 0.3.32-1" \
+assert_contains "$fb_out" "Successfully updated zimbra-backup: 0.3.32-1 -> 0.3.33-1" \
     "Fallback redirect + SHA256SUMS hoạt động bình thường khi GitHub API lỗi"
 assert_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Fallback cài đặt thành công gói RPM"
 
 # 20i. Fallback đọc SHA-256 từ release body khi thiếu file SHA256SUMS (release cũ)
-printf '0.3.31-1\n' > "$MOCK_RPM_VER_FILE"
+printf '0.3.32-1\n' > "$MOCK_RPM_VER_FILE"
 : > "$MOCK_LOG"
 body_fb_out="$(MOCK_GH_NO_SUMS=1 "$ZB_CMD" update --yes)"
 assert_contains "$body_fb_out" "Verified SHA-256 checksum ($rpm19_sha)" \
@@ -1910,7 +1910,7 @@ assert_contains "$body_fb_out" "Verified SHA-256 checksum ($rpm19_sha)" \
 : > "$MOCK_LOG"
 deb_out="$(ZB_UPDATE_FORMAT=deb "$ZB_CMD" update --yes)"
 assert_contains "$deb_out" "Installing DEB package with dpkg -i" "Cài bản DEB bằng dpkg -i (không dùng apt update)"
-assert_contains "$deb_out" "Successfully updated zimbra-backup: 0.3.31-1 -> 0.3.32-1" "Cập nhật DEB thành công lên 0.3.32-1"
+assert_contains "$deb_out" "Successfully updated zimbra-backup: 0.3.32-1 -> 0.3.33-1" "Cập nhật DEB thành công lên 0.3.33-1"
 assert_contains "$(cat "$MOCK_LOG")" "DEB_UPGRADE" "Mock dpkg -i được gọi với gói .deb"
 
 # 20k. Chế độ mã nguồn (source checkout) -> từ chối tự cài gói và hướng dẫn git pull
@@ -1931,7 +1931,7 @@ if (( EUID != 0 )); then
 fi
 
 # 20m. Kiểm tra Menu TUI mục 9 (Yes với root supervisor -> exit 42; không supervisor -> hướng dẫn; No -> hủy)
-printf '0.3.31-1\n' > "$MOCK_RPM_VER_FILE"
+printf '0.3.32-1\n' > "$MOCK_RPM_VER_FILE"
 tui_sup_rc=0
 tui_sup_out="$(
     export ZB_LIB_DIR="$REPO_ROOT/lib"
@@ -2004,14 +2004,14 @@ assert_contains "$lock_out" "is locked" "Thông báo rõ xung đột operation.l
 assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Không cài gói khi operation.lock đang bị giữ"
 
 # 20o. Kiểm tra đồng bộ VERSION & RELEASE trên các file cấu hình đóng gói và không dùng gawk-only trong awk
-grep -q '^version: 0\.3\.31$' "$REPO_ROOT/nfpm.yaml" \
+grep -q '^version: 0\.3\.32$' "$REPO_ROOT/nfpm.yaml" \
     && grep -q '^release: 1$' "$REPO_ROOT/nfpm.yaml" \
-    && grep -q '^Version:.*0\.3\.31' "$REPO_ROOT/zimbra-backup.spec" \
+    && grep -q '^Version:.*0\.3\.32' "$REPO_ROOT/zimbra-backup.spec" \
     && grep -q '^Release:.*1%{?dist}' "$REPO_ROOT/zimbra-backup.spec" \
-    && grep -q '^VERSION = "0\.3\.31"$' "$REPO_ROOT/packaging/build_rpm.py" \
-    && grep -q '^VERSION = "0\.3\.31"$' "$REPO_ROOT/packaging/build_deb.py" \
+    && grep -q '^VERSION = "0\.3\.32"$' "$REPO_ROOT/packaging/build_rpm.py" \
+    && grep -q '^VERSION = "0\.3\.32"$' "$REPO_ROOT/packaging/build_deb.py" \
     && grep -q 'mawk | gawk' "$REPO_ROOT/packaging/build_deb.py" \
-    && pass "Đồng bộ VERSION=0.3.31 / RELEASE=1 và Depends: mawk | gawk (Ubuntu zero-apt) trên toàn bộ cấu hình đóng gói" \
+    && pass "Đồng bộ VERSION=0.3.32 / RELEASE=1 và Depends: mawk | gawk (Ubuntu zero-apt) trên toàn bộ cấu hình đóng gói" \
     || fail "Cấu hình phiên bản hoặc phụ thuộc Ubuntu DEB chưa đồng bộ"
 
 printf '\n=== 21. Kiểm tra hồi quy lỗi thực chiến (PKIX SSL fallback, prov> batch LDAP, chữ ký DefaultSignatureId, FFI before, FTP chain prune, fail-fast) ===\n'
@@ -2730,7 +2730,7 @@ mkdir -p "$EMPTY_SHA_SNAP/accounts"
 printf 'user1@example.com\n' > "$EMPTY_SHA_SNAP/accounts/active_accounts.txt"
 cat > "$EMPTY_SHA_SNAP/manifest" <<'EOF'
 format=zb-backup-v2
-version=0.3.31
+version=0.3.32
 backup_id=full/empty-sha
 job_id=test
 backup_type=full
@@ -2924,9 +2924,9 @@ tui_ftp_out="$(
     done < <(zb_job_list_ids 2>/dev/null || true)
     man_opt=$((saved_cnt + 1))
     if (( saved_cnt > 0 )); then
-        conn_in="${man_opt}"$'\n1\nftp.dr.local\n21\nftpadmin\nFTP_SECRET_PW\n/remote_backups\nn\n'
+        conn_in="${man_opt}"$'\n1\nftp.dr.local\n21\nftpadmin\nFTP_SECRET_PW\nn\n1\ns\n'
     else
-        conn_in=$'1\n1\nftp.dr.local\n21\nftpadmin\nFTP_SECRET_PW\n/remote_backups\nn\n'
+        conn_in=$'1\n1\nftp.dr.local\n21\nftpadmin\nFTP_SECRET_PW\nn\n1\ns\n'
     fi
     zb_tui_main <<< $'5\n'"${conn_in}"$'1\n'"$FTP_STAGE_AREA"$'\nn\n2\n\n2\nn\n1\n1\ny\nn\n0\n'
 )"
@@ -3048,8 +3048,8 @@ ftp_ssl_err_out="$(
     else
         start_in="1"
     fi
-    # Enter SSL=y -> curl error 64 -> pick 1 (Edit/Retry) -> Enter defaults -> password keep -> dir keep -> SSL=n -> lists full-30-11-2026.tar -> 0 cancel
-    zb_tui_restore_ftp_wizard <<< "${start_in}"$'\n1\n210.245.95.23\n21\nbackup-aiabanca\nFTP_SECRET_PW\n/remote_backups\ny\n1\n1\n210.245.95.23\n21\nbackup-aiabanca\n\n/remote_backups\nn\n0\n' 2>&1
+    # Enter SSL=y -> curl error 64 -> pick 1 (Edit/Retry) -> Enter defaults -> password keep -> SSL=n -> Step 2 browse / -> 's' scan -> lists full-30-11-2026.tar -> 0 cancel
+    zb_tui_restore_ftp_wizard <<< "${start_in}"$'\n1\n210.245.95.23\n21\nbackup-aiabanca\nFTP_SECRET_PW\ny\n1\n1\n210.245.95.23\n21\nbackup-aiabanca\n\nn\ns\n0\n' 2>&1
 )"
 unset MOCK_FTP_FAIL_ON_SSL MOCK_FTP_ROOT
 assert_contains "$ftp_ssl_err_out" "Requested SSL level failed" "Hiển thị rõ lỗi curl (64) khi FTPS SSL bị server từ chối"
@@ -3126,8 +3126,8 @@ sticky_5_out="$(
         [[ -n "${FTP_HOST:-}" && -n "${FTP_USER:-}" ]] && saved_cnt=$((saved_cnt + 1))
     done < <(zb_job_list_ids 2>/dev/null || true)
     man_opt=$((saved_cnt + 1))
-    # Menu 5: 99(bad conn) -> manual SSL=y(fail 64) -> retry 9(bad) -> 3(back to Menu 5 conn screen) -> manual SSL=n(ok) -> 999(bad cat NO.) -> 0(back to Menu 5) -> 0(back Main) -> 0(exit)
-    zb_tui_main <<< $'5\n99\n'"${man_opt}"$'\n1\n210.245.95.23\n21\nbackup-aiabanca\nFTP_SECRET_PW\n/remote_backups\ny\n9\n3\n'"${man_opt}"$'\n1\n210.245.95.23\n21\nbackup-aiabanca\nFTP_SECRET_PW\n/remote_backups\nn\n999\n0\n0\n0\n' 2>&1
+    # Menu 5: 99(bad conn) -> manual SSL=y(fail 64) -> retry 9(bad) -> 3(back to Menu 5 conn screen) -> manual SSL=n(ok) -> Step 2: 99(bad) -> 's'(scan) -> Step 3: 999(bad cat NO.) -> 0(back to Menu 5) -> 0(back Main) -> 0(exit)
+    zb_tui_main <<< $'5\n99\n'"${man_opt}"$'\n1\n210.245.95.23\n21\nbackup-aiabanca\nFTP_SECRET_PW\ny\n9\n3\n'"${man_opt}"$'\n1\n210.245.95.23\n21\nbackup-aiabanca\nFTP_SECRET_PW\nn\n99\ns\n999\n0\n0\n0\n' 2>&1
 )"
 unset MOCK_FTP_FAIL_ON_SSL MOCK_FTP_ROOT
 main_cnt_5="$(printf '%s\n' "$sticky_5_out" | grep -c '>> MAIN MENU')"
@@ -3319,24 +3319,25 @@ flex_tui_out="$(
         [[ -n "${FTP_HOST:-}" && -n "${FTP_USER:-}" ]] && saved_cnt=$((saved_cnt + 1))
     done < <(zb_job_list_ids 2>/dev/null || true)
     man_opt=$((saved_cnt + 1))
-    # Menu 5 -> manual -> enter /home/backup (fails curl 9 + prints chroot hint) -> pick 2 -> enter / -> 0 results -> subfolder browser shows /level1/ -> pick 1 (/level1/) -> browser shows /level1/level2/ -> pick 1 -> discovers only_files! -> pick [1] -> stage -> keep=n -> redirect=n -> comp 1 -> mode 1 -> dry=y -> go_live=n -> 0(exit Menu 5) -> 0(exit Main)
-    zb_tui_main <<< $'5\n'"${man_opt}"$'\n1\n210.245.95.23\n21\nbackup-aiabanca\nFTP_SECRET_PW\n/home/backup\nn\n2\n/\n1\n1\n1\n'"$FLEX_STAGE"$'\nn\nn\n1\n1\ny\nn\n0\n0\n' 2>&1
+    # Menu 5: Connect first (SSL=n) -> Step 2 browser in '/': 'p' -> '/home/backup' (fails curl 9 + prints chroot hint) -> pick 2 (reset '/') -> Enter -> browser shows /level1/ -> 1(/level1/) -> 1(/level1/level2/) -> s(scan!) -> pick [1](only_files) -> Step 4 stage dir -> keep=n -> redirect=n -> comp 1 -> mode 1 -> dry=y -> go_live=n -> 0(exit Menu 5) -> 0(exit Main)
+    zb_tui_main <<< $'5\n'"${man_opt}"$'\n1\n210.245.95.23\n21\nbackup-aiabanca\nFTP_SECRET_PW\nn\np\n/home/backup\n2\n/\n1\n1\ns\n1\n'"$FLEX_STAGE"$'\nn\nn\n1\n1\ny\nn\n0\n0\n' 2>&1
 )"
 unset MOCK_FTP_ROOT
 flex_main_cnt="$(printf '%s\n' "$flex_tui_out" | grep -c '>> MAIN MENU')"
 [[ "$flex_main_cnt" == "2" ]] \
-    && pass "Menu 5 Subfolder Browser: Vượt lỗi /home/backup + duyệt nhiều cấp thư mục FTP mượt mà không văng Main Menu (MAIN MENU=$flex_main_cnt)" \
+    && pass "Menu 5 Subfolder Browser: Kết nối trước -> Duyệt thư mục / vượt lỗi /home/backup mượt mà không văng Main Menu (MAIN MENU=$flex_main_cnt)" \
     || fail "Menu 5 Subfolder Browser bị văng Main Menu (count=$flex_main_cnt)"
 assert_contains "$flex_tui_out" "On FTP servers, '/' is already" "Hiển thị rõ gợi ý chroot FTP / SFTP khi nhập /home/backup bị curl (9)"
-assert_contains "$flex_tui_out" "Subfolders found under '/':" "Hiển thị danh sách thư mục con thực tế trên FTP để chọn theo số"
+assert_contains "$flex_tui_out" "Subfolders in '/':" "Sau khi kết nối hiển thị ngay danh sách thư mục con thực tế trên FTP để chọn"
+assert_contains "$flex_tui_out" "Step 4 - Select Local Download Folder on THIS Server" "Chỉ hỏi đường dẫn thư mục tải về máy chủ này ở Bước 4 sau khi đã chọn file trên FTP"
 assert_contains "$flex_tui_out" "Selected Account : deepuser@example.com" "Tự nhận diện duy nhất 1 file .tgz email (deepuser@example.com.tgz) từ thư mục FTP thường"
 assert_contains "$flex_tui_out" "Dry-run completed: no changes were made" "Hoàn tất Dry-Run khôi phục từ thư mục chỉ chứa file .tgz qua Menu 5"
 assert_not_contains "$flex_tui_out" "ERR_TRAP" "Không dính ERR_TRAP trong quá trình duyệt thư mục & restore file FTP"
 
 leftover_after_22q="$(find "$STATE_DIR/run" "$FLEX_STAGE" -mindepth 1 2>/dev/null | wc -l | tr -d '[:space:]')"
 [[ "$leftover_after_22q" == "0" ]] \
-    && pass "Dọn sạch 100% file tạm trong $STATE_DIR/run và $FLEX_STAGE sau test FTP v0.3.31" \
-    || fail "Còn sót $leftover_after_22q item tạm sau test FTP v0.3.31"
+    && pass "Dọn sạch 100% file tạm trong $STATE_DIR/run và $FLEX_STAGE sau test FTP v0.3.32" \
+    || fail "Còn sót $leftover_after_22q item tạm sau test FTP v0.3.32"
 
 printf '\n============================================================\n'
 printf 'HOÀN TẤT KIỂM THỬ TỰ ĐỘNG: %d/%d bài kiểm tra ĐẠT (0 lỗi)\n' "$PASS_COUNT" "$PASS_COUNT"

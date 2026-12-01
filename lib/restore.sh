@@ -1662,6 +1662,8 @@ ZB_FTP_RESOLVED_BYTES=0
 ZB_FTP_RESOLVED_CHAIN_ID=""
 ZB_FTP_PROBED_DIRS=()
 ZB_FTP_SUBDIRS=()
+ZB_FTP_BROWSE_DIRS=()
+ZB_FTP_BROWSE_FILES=()
 ZB_FTP_LAST_ERR=""
 
 ZB_FTP_STAGE_RUN_DIR=""
@@ -1774,6 +1776,82 @@ _zb_ftp_list_dir_entries() {
         printf '%s\n' "$line"
     done <<< "$raw"
     return 0
+}
+
+_zb_ftp_browse_dir_impl() {
+    local proto="${1:-ftp}"
+    local host="${2:-}"
+    local port="${3:-21}"
+    local user="${4:-}"
+    local pass="${5:-}"
+    local remote_dir="${6:-/}"
+    local ssl="${7:-no}"
+
+    _zb_ftp_prepare_ctx "$proto" "$host" "$port" "$user" "$pass" "$remote_dir" "$ssl" || return 1
+
+    local rbase_slash="${ZB_FTP_REMOTE_BASE%/}/"
+    [[ "$ZB_FTP_REMOTE_BASE" == "/" ]] && rbase_slash="/"
+    local target_url="${ZB_FTP_BASE_URL}${rbase_slash}"
+
+    _zb_browse_err="$(mktemp "$ZB_RUN_DIR/.ftp_br_err.XXXXXX")" || return 1
+    local raw="" rc=0
+    raw="$(curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 20 --list-only "$target_url" 2>"$_zb_browse_err")" || rc=$?
+    local err_txt=""
+    [[ -f "$_zb_browse_err" ]] && err_txt="$(head -n 3 "$_zb_browse_err" | tr '\r\n' ' ')"
+    rm -f -- "$_zb_browse_err"
+    _zb_browse_err=""
+
+    if (( rc != 0 )); then
+        if (( rc == 9 )) || [[ "${err_txt,,}" == *"denied"* || "${err_txt,,}" == *"550"* || "${err_txt,,}" == *"no such file"* ]]; then
+            ZB_FTP_LAST_ERR="cwd_denied"
+        fi
+        zb_err "Failed connecting to ${ZB_FTP_EFF_PROTO}://${host}:${ZB_FTP_EFF_PORT}${ZB_FTP_REMOTE_BASE}: ${err_txt:-connection/auth error}"
+        return 1
+    fi
+
+    [[ -n "$raw" ]] || return 0
+
+    local -a parsed_entries=()
+    local line="" entry=""
+    while IFS= read -r line; do
+        line="$(zb_trim "$line")"
+        line="${line##* }"
+        line="${line%/}"
+        line="${line##*/}"
+        _zb_ftp_safe_entry "$line" || continue
+        parsed_entries+=("$line")
+    done <<< "$raw"
+
+    local probe_cnt=0
+    for entry in "${parsed_entries[@]+"${parsed_entries[@]}"}"; do
+        if _zb_ftp_is_known_file_name "$entry"; then
+            ZB_FTP_BROWSE_FILES+=("$entry")
+        elif (( probe_cnt < 40 )); then
+            probe_cnt=$((probe_cnt + 1))
+            local sub_rc=0
+            curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 15 --list-only "${target_url}${entry}/" >/dev/null 2>&1 || sub_rc=$?
+            if (( sub_rc == 0 )); then
+                ZB_FTP_BROWSE_DIRS+=("${rbase_slash}${entry}/")
+            else
+                ZB_FTP_BROWSE_FILES+=("$entry")
+            fi
+        else
+            ZB_FTP_BROWSE_DIRS+=("${rbase_slash}${entry}/")
+        fi
+    done
+    return 0
+}
+
+zb_ftp_browse_dir() {
+    ZB_FTP_BROWSE_DIRS=()
+    ZB_FTP_BROWSE_FILES=()
+    ZB_FTP_LAST_ERR=""
+
+    local _zb_browse_err="" rc=0
+    _zb_ftp_browse_dir_impl "$@" || rc=$?
+    [[ -n "${_zb_browse_err:-}" && -f "$_zb_browse_err" ]] && rm -f -- "$_zb_browse_err" 2>/dev/null || true
+    _zb_ftp_cleanup_ctx
+    return "$rc"
 }
 
 _zb_ftp_infer_date_from_name() {
