@@ -1577,6 +1577,9 @@ zb_tui_restore_ftp_wizard() (
                 if [[ "$f_proto" == "ftp" && "$f_ssl" == "yes" ]]; then
                     zb_warn "Hint: If the FTP server does not support TLS/SSL (e.g. curl error 64 / SSL failure), select option 1 and set FTPS SSL to 'no'."
                 fi
+                if [[ "${ZB_FTP_LAST_ERR:-}" == "cwd_denied" && "$f_proto" == "ftp" && "$f_rdir" != "/" ]]; then
+                    zb_warn "Hint: On FTP servers, '/' is already the FTP user's home/chroot folder (do not include OS paths like /home/backup). Try '/' or switch to SFTP (port 22) via option 1."
+                fi
                 local retry_act=""
                 while true; do
                     zb_msg ""
@@ -1601,7 +1604,7 @@ zb_tui_restore_ftp_wizard() (
                     edit_conn=1
                     continue
                 elif [[ "$retry_act" == "rdir" ]]; then
-                    f_rdir="$(zb_tui_prompt_default "Remote directory path on server" "$f_rdir")" || return 0
+                    f_rdir="$(zb_tui_prompt_default "Remote directory path on server (use '/' for FTP root)" "$f_rdir")" || return 0
                     continue
                 else
                     conn_canceled=1
@@ -1610,81 +1613,129 @@ zb_tui_restore_ftp_wizard() (
             fi
 
             if (( ${#ZB_FTP_URLS[@]} == 0 )); then
-                zb_warn "No .tar / .tar.gz backup archives found in scanned directories: ${ZB_FTP_PROBED_DIRS[*]:-$f_rdir}"
-                local try_other=""
-                try_other="$(zb_tui_prompt_yesno "Scan a different remote directory path?" "yes")" || return 0
-                if [[ "$try_other" == "yes" ]]; then
+                zb_warn "No .tar/.tar.gz archives, unpacked snapshots, or mailbox .tgz files found in: ${ZB_FTP_PROBED_DIRS[*]:-$f_rdir}"
+                if (( ${#ZB_FTP_SUBDIRS[@]} > 0 )); then
+                    zb_msg ""
+                    zb_msg "Subfolders found under '${f_rdir}':"
+                    local sd_i=0
+                    while (( sd_i < ${#ZB_FTP_SUBDIRS[@]} )); do
+                        printf '  %2d) %s\n' "$((sd_i + 1))" "${ZB_FTP_SUBDIRS[$sd_i]}"
+                        sd_i=$((sd_i + 1))
+                    done
+                    zb_msg "   p) Enter another remote directory path manually"
+                    if [[ "$f_rdir" != "/" ]]; then
+                        zb_msg "   u) Go up to parent directory"
+                    fi
+                    zb_msg "   0) Back to FTP / SFTP connection selection"
+                    zb_msg ""
+                    local spick=""
+                    spick="$(zb_tui_prompt_default "Select subfolder or action" "p")" || return 0
+                    spick="$(zb_trim "$spick")"
+                    if [[ "$spick" == "0" || "${spick,,}" == "q" ]]; then
+                        conn_canceled=1
+                        break
+                    elif [[ "${spick,,}" == "p" ]]; then
+                        f_rdir="$(zb_tui_prompt_default "Remote directory path on server" "$f_rdir")" || return 0
+                        continue
+                    elif [[ "${spick,,}" == "u" && "$f_rdir" != "/" ]]; then
+                        local up_d="${f_rdir%/}"
+                        up_d="${up_d%/*}"
+                        f_rdir="${up_d:-/}"
+                        continue
+                    elif [[ "$spick" =~ ^[0-9]+$ ]] && (( 10#$spick >= 1 && 10#$spick <= ${#ZB_FTP_SUBDIRS[@]} )); then
+                        f_rdir="${ZB_FTP_SUBDIRS[$((10#$spick - 1))]}"
+                        f_rdir="${f_rdir%/}"
+                        [[ -n "$f_rdir" ]] || f_rdir="/"
+                        continue
+                    else
+                        zb_warn "Invalid selection: $spick"
+                        zb_pause
+                        continue
+                    fi
+                else
+                    local try_other=""
+                    try_other="$(zb_tui_prompt_yesno "Scan a different remote directory path?" "yes")" || return 0
+                    if [[ "$try_other" == "yes" ]]; then
+                        f_rdir="$(zb_tui_prompt_default "Remote directory path on server" "$f_rdir")" || return 0
+                        continue
+                    fi
+                    conn_canceled=1
+                    break
+                fi
+            fi
+
+            local rescan_remote=0
+            while true; do
+                zb_msg ""
+                zb_ftp_print_catalog || { zb_pause; break; }
+                local r_def="0"
+                (( ${#ZB_FTP_URLS[@]} == 1 )) && r_def="1"
+
+                zb_msg ""
+                zb_msg "  (Enter [NO.] to download & restore, 'p' to change/browse FTP folder, '0' to go back)"
+                local rpick=""
+                rpick="$(zb_tui_prompt_default "Step 1 - Select remote backup number [NO.] to download & restore (0 to cancel)" "$r_def")" || return 0
+                rpick="$(zb_trim "$rpick")"
+                [[ "$rpick" == "0" || -z "$rpick" ]] && break
+                if [[ "${rpick,,}" == "p" || "${rpick,,}" == "d" ]]; then
                     f_rdir="$(zb_tui_prompt_default "Remote directory path on server" "$f_rdir")" || return 0
+                    rescan_remote=1
+                    break
+                fi
+                if [[ ! "$rpick" =~ ^[0-9]+$ ]] || (( 10#$rpick < 1 || 10#$rpick > ${#ZB_FTP_URLS[@]} )); then
+                    zb_warn "Invalid selection: $rpick"
+                    zb_pause
                     continue
                 fi
-                conn_canceled=1
+                local sel_idx=$((10#$rpick - 1))
+
+                if ! zb_ftp_resolve_remote_chain "$sel_idx" "$f_proto" "$f_host" "$f_port" "$f_user" "$f_pass" "$f_rdir" "$f_ssl"; then
+                    zb_pause
+                    continue
+                fi
+
+                zb_msg ""
+                zb_msg "  Resolved Source    : ${#ZB_FTP_RESOLVED_URLS[@]} item(s): ${ZB_FTP_RESOLVED_NAMES[*]:-}"
+                if (( ZB_FTP_RESOLVED_BYTES > 0 )); then
+                    zb_msg "  Estimated Size     : $(zb_human_bytes "$ZB_FTP_RESOLVED_BYTES")"
+                fi
+
+                local def_stage="${CUSTOM_RESTORE_DIR:-${DEFAULT_BACKUP_DIR:-/home/backup}}"
+                local stage_base=""
+                stage_base="$(zb_tui_prompt_default "Local staging directory on this Zimbra server for download/extract (0 to cancel)" "$def_stage")" || return 0
+                stage_base="$(zb_trim "$stage_base")"
+                [[ "$stage_base" == "0" || -z "$stage_base" ]] && continue
+
+                ZB_WIZ_KEEP_LOCAL="$(zb_tui_prompt_yesno "Keep downloaded snapshot on local disk (reusable later via Menu 4)?" "no")" || return 0
+
+                ZB_WIZ_STAGE_DIR=""
+                if ! zb_ftp_download_restore_stage "$stage_base" "$f_proto" "$f_host" "$f_port" "$f_user" "$f_pass" "$f_rdir" "$f_ssl"; then
+                    ZB_WIZ_STAGE_DIR="${ZB_FTP_STAGE_RUN_DIR:-}"
+                    _zb_ftp_wiz_release_stage
+                    zb_pause
+                    continue
+                fi
+                ZB_WIZ_STAGE_DIR="$ZB_FTP_STAGE_RUN_DIR"
+
+                zb_info "Staged snapshot ready at: $ZB_FTP_STAGE_TARGET_SNAP"
+                _zb_tui_restore_snapshot_wizard "$ZB_FTP_STAGE_TARGET_SNAP" "" "" || true
+
+                if [[ "$ZB_WIZ_KEEP_LOCAL" == "yes" ]]; then
+                    zb_info "Kept local snapshot folder for future reuse (via Menu 4 - Restore from Disk): $ZB_WIZ_STAGE_DIR"
+                    ZB_WIZ_STAGE_DIR=""
+                    ZB_WIZ_KEEP_LOCAL="no"
+                elif [[ -n "$ZB_WIZ_STAGE_DIR" && -d "$ZB_WIZ_STAGE_DIR" && ! -L "$ZB_WIZ_STAGE_DIR" ]]; then
+                    rm -rf -- "$ZB_WIZ_STAGE_DIR" 2>/dev/null || true
+                    ZB_WIZ_STAGE_DIR=""
+                    zb_info "Cleaned up temporary FTP staging directory."
+                fi
                 break
-            fi
+            done
+            (( rescan_remote == 1 )) && continue
             break
         done
 
         (( conn_canceled == 1 )) && continue
-
-        while true; do
-            zb_msg ""
-            zb_ftp_print_catalog || { zb_pause; break; }
-            local r_def="0"
-            (( ${#ZB_FTP_URLS[@]} == 1 )) && r_def="1"
-
-            zb_msg ""
-            local rpick=""
-            rpick="$(zb_tui_prompt_default "Step 1 - Select remote backup number [NO.] to download & restore (0 to cancel)" "$r_def")" || return 0
-            rpick="$(zb_trim "$rpick")"
-            [[ "$rpick" == "0" || -z "$rpick" ]] && break
-            if [[ ! "$rpick" =~ ^[0-9]+$ ]] || (( 10#$rpick < 1 || 10#$rpick > ${#ZB_FTP_URLS[@]} )); then
-                zb_warn "Invalid selection: $rpick"
-                zb_pause
-                continue
-            fi
-            local sel_idx=$((10#$rpick - 1))
-
-            if ! zb_ftp_resolve_remote_chain "$sel_idx" "$f_proto" "$f_host" "$f_port" "$f_user" "$f_pass" "$f_rdir" "$f_ssl"; then
-                zb_pause
-                continue
-            fi
-
-            zb_msg ""
-            zb_msg "  Resolved Download  : ${#ZB_FTP_RESOLVED_URLS[@]} archive(s): ${ZB_FTP_RESOLVED_NAMES[*]:-}"
-            if (( ZB_FTP_RESOLVED_BYTES > 0 )); then
-                zb_msg "  Estimated Size     : $(zb_human_bytes "$ZB_FTP_RESOLVED_BYTES")"
-            fi
-
-            local def_stage="${CUSTOM_RESTORE_DIR:-${DEFAULT_BACKUP_DIR:-/home/backup}}"
-            local stage_base=""
-            stage_base="$(zb_tui_prompt_default "Local staging directory for download/extract (0 to cancel)" "$def_stage")" || return 0
-            stage_base="$(zb_trim "$stage_base")"
-            [[ "$stage_base" == "0" || -z "$stage_base" ]] && continue
-
-            ZB_WIZ_KEEP_LOCAL="$(zb_tui_prompt_yesno "Keep extracted snapshot on local disk after restore finishes?" "no")" || return 0
-
-            ZB_WIZ_STAGE_DIR=""
-            if ! zb_ftp_download_restore_stage "$stage_base" "$f_proto" "$f_host" "$f_port" "$f_user" "$f_pass" "$f_rdir" "$f_ssl"; then
-                ZB_WIZ_STAGE_DIR="${ZB_FTP_STAGE_RUN_DIR:-}"
-                _zb_ftp_wiz_release_stage
-                zb_pause
-                continue
-            fi
-            ZB_WIZ_STAGE_DIR="$ZB_FTP_STAGE_RUN_DIR"
-
-            zb_info "Staged snapshot ready at: $ZB_FTP_STAGE_TARGET_SNAP"
-            _zb_tui_restore_snapshot_wizard "$ZB_FTP_STAGE_TARGET_SNAP" "" "" || true
-
-            if [[ "$ZB_WIZ_KEEP_LOCAL" == "yes" ]]; then
-                zb_info "Kept local snapshot folder for future reuse (via Menu 4 - Restore from Disk): $ZB_WIZ_STAGE_DIR"
-                ZB_WIZ_STAGE_DIR=""
-                ZB_WIZ_KEEP_LOCAL="no"
-            elif [[ -n "$ZB_WIZ_STAGE_DIR" && -d "$ZB_WIZ_STAGE_DIR" && ! -L "$ZB_WIZ_STAGE_DIR" ]]; then
-                rm -rf -- "$ZB_WIZ_STAGE_DIR" 2>/dev/null || true
-                ZB_WIZ_STAGE_DIR=""
-                zb_info "Cleaned up temporary FTP staging directory."
-            fi
-            break
-        done
     done
 )
 

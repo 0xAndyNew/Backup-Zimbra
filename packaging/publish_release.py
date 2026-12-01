@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.30"
+    version = "0.3.31"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -89,6 +89,10 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **Flexible FTP/SFTP Folder Discovery, Subfolder Browser & Unpacked / Raw-`.tgz` Restore (Menu 5)**:
+  - Automatically scans nested FTP/SFTP subfolders up to depth 3 (including custom job folders `/<job-id>/full/`, `/<job-id>/incremental/`, or arbitrary named folders) instead of stopping at hardcoded top-level paths.
+  - Supports restoring both **unpacked backup snapshot directories** on FTP (`manifest` or legacy `accounts/active_accounts.txt` + `mailboxes/`) and **plain folders containing direct mailbox `.tgz` files** (`user@domain.com.tgz` without `manifest` / `incremental/` / `account/` folders).
+  - Adds an interactive numbered **FTP Subfolder Browser** when a folder has no immediate snapshots (with `'p'` manual path entry and `'u'` parent folder navigation) plus clear hints when chrooted FTP rejects OS paths (`curl: (9)`).
 - **Universal Sticky Sub-Menus Across Every Tool (Menus 1-10)**:
   - Guarantees that entering any tool or sub-menu (`Menu 1`..`Menu 10`) stays **inside that active menu** on invalid selections, validation errors, missing paths/backups, failed backups/restores, network/FTP/SFTP/SSL errors, empty catalogs/logs, cancellations, or completed runs — only returning to the Main Menu when you explicitly press `0` (or Ctrl-D / EOF).
   - Eliminates silent `clear`-wiping and unexpected `ERR` trap / `set -Eeuo pipefail` aborts across `zb_tui_jobs_menu`, `zb_tui_job_create`, `zb_tui_job_edit_loop`, `zb_tui_run_backup_menu`, `zb_tui_restore_job_wizard`, `zb_tui_restore_custom_wizard`, `zb_tui_restore_ftp_wizard`, `zb_tui_catalog_menu`, `zb_tui_settings_menu`, `zb_tui_logs_menu`, `zb_tui_update_menu`, and Doctor (`Menu 10`), including empty-state refresh loops for Menus 3 & 8 and invalid-input warnings + pauses across all sub-wizards.
@@ -124,7 +128,7 @@ def main():
 - **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 9)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **413/413** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **425/425** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`
