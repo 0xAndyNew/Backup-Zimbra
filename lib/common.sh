@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # Core utilities, configuration parser, privilege switching, locking, and storage guards.
-# Compatible with Bash 4.2+ (CentOS/RHEL 7, 8, 9).
+# Compatible with Bash 4.2+ (CentOS/RHEL 7, 8, 9) and Bash 5.2+ (Ubuntu 24.04, RHEL 10).
 
-ZB_VERSION="0.3.32"
+# Disable Bash 5.2+ patsub_replacement so '&' and '\\' in ${var//pat/repl} stay literal
+# across Bash 4.2 through 5.3+ (prevents XML/curl escaping corruption).
+shopt -u patsub_replacement 2>/dev/null || true
+
+# Portable newline/CR constants (avoids Bash 4.2 compat42 bug with $'\n' inside "${...//...}")
+ZB_NL=$'\n'
+ZB_CR=$'\r'
+
+ZB_VERSION="0.3.33"
 ZB_PKG_RELEASE="1"
 ZB_STATE_DIR="${ZB_STATE_DIR:-/var/lib/zimbra-backup}"
 ZB_SETTINGS_FILE="$ZB_STATE_DIR/settings.conf"
@@ -41,6 +49,18 @@ FTP_USER=""
 FTP_PASSWORD=""
 FTP_REMOTE_DIR="/"
 FTP_SSL="no"
+FTP_VERIFY_SSL="no"
+
+# Shadow snapshot of global FTP settings so zb_job_load() never overwrites settings.conf values
+GLOBAL_FTP_ENABLED="no"
+GLOBAL_FTP_PROTOCOL="ftp"
+GLOBAL_FTP_HOST=""
+GLOBAL_FTP_PORT="21"
+GLOBAL_FTP_USER=""
+GLOBAL_FTP_PASSWORD=""
+GLOBAL_FTP_REMOTE_DIR="/"
+GLOBAL_FTP_SSL="no"
+GLOBAL_FTP_VERIFY_SSL="no"
 
 ZB_CURRENT_LOG=""
 ZB_LOCK_ACQUIRED=0
@@ -82,7 +102,7 @@ zb_prompt_yesno() {
 
 zb_trim() {
     local s="${1-}"
-    s="${s//$'\r'/}"
+    s="${s//$ZB_CR/}"
     s="${s#"${s%%[![:space:]]*}"}"
     s="${s%"${s##*[![:space:]]}"}"
     printf '%s' "$s"
@@ -90,16 +110,39 @@ zb_trim() {
 
 zb_sanitize_line() {
     local s="${1-}"
-    s="${s//$'\r'/}"
-    s="${s//$'\n'/ }"
+    s="${s//$ZB_CR/}"
+    s="${s//$ZB_NL/ }"
     printf '%s' "$s"
 }
 
 zb_curl_escape() {
     local s="${1-}"
+    s="${s//$ZB_CR/}"
+    s="${s//$ZB_NL/}"
     s="${s//\\/\\\\}"
     s="${s//\"/\\\"}"
     printf '%s' "$s"
+}
+
+# Percent-encode unsafe URL path characters while preserving '/' and safe filename characters.
+# Pure Bash/awk compatible with Bash 4.2 and mawk.
+zb_url_encode_path() {
+    local raw="${1-}"
+    if [[ "$raw" =~ ^[A-Za-z0-9._/@+~:-]*$ ]]; then
+        printf '%s' "$raw"
+        return 0
+    fi
+    LC_ALL=C awk -v s="$raw" 'BEGIN {
+        for (i = 0; i < 256; i++) ord[sprintf("%c", i)] = i
+        out = ""
+        n = length(s)
+        for (i = 1; i <= n; i++) {
+            c = substr(s, i, 1)
+            if (c ~ /^[A-Za-z0-9._\/@+~:-]$/) out = out c
+            else out = out sprintf("%%%02X", ord[c])
+        }
+        printf "%s", out
+    }'
 }
 
 zb_human_bytes() {
@@ -127,8 +170,8 @@ zb_ensure_utf8_ctype() {
     case "$cur_ctype" in
         *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) return 0 ;;
     esac
-    if [[ "${LC_ALL:-}" == "C" || "${LC_ALL:-}" == "POSIX" ]]; then
-        export LANG="${LANG:-C}"
+    if [[ -n "${LC_ALL:-}" ]]; then
+        export LANG="${LANG:-$LC_ALL}"
         unset LC_ALL
     fi
     if command -v locale >/dev/null 2>&1; then
@@ -235,13 +278,21 @@ zb_valid_safe_path() {
 
 zb_valid_subfolder_name() {
     local s="${1-}"
-    [[ -n "$s" && "$s" =~ ^[A-Za-z0-9._/-]{1,128}$ && "$s" != /* && "$s" != */ && "$s" != *//* && "$s" != *..* ]]
+    [[ -n "$s" && "$s" =~ ^[A-Za-z0-9._/-]{1,128}$ && "$s" != /* && "$s" != */ && "$s" != *//* && "$s" != *..* && "$s" != "." && "$s" != ./* && "$s" != */. && "$s" != */./* ]]
 }
 
 zb_same_filesystem() {
     local p1="${1-}" p2="${2-}"
     [[ -e "$p1" && -e "$p2" ]] || return 1
-    local d1 d2
+    local d1="" d2=""
+    if command -v stat >/dev/null 2>&1; then
+        d1="$(stat -c '%d' -- "$p1" 2>/dev/null || true)"
+        d2="$(stat -c '%d' -- "$p2" 2>/dev/null || true)"
+        if [[ "$d1" =~ ^[0-9]+$ && "$d2" =~ ^[0-9]+$ ]]; then
+            [[ "$d1" == "$d2" ]]
+            return $?
+        fi
+    fi
     d1="$(df -P -- "$p1" 2>/dev/null | awk 'NR==2 {print $1}')" || return 1
     d2="$(df -P -- "$p2" 2>/dev/null | awk 'NR==2 {print $1}')" || return 1
     [[ -n "$d1" && "$d1" == "$d2" ]]
@@ -254,7 +305,7 @@ zb_valid_slug() {
 
 zb_valid_email() {
     local e="${1-}"
-    [[ "$e" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]
+    [[ "$e" =~ ^[A-Za-z0-9_][A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]
 }
 
 zb_valid_email_list() {
@@ -306,7 +357,8 @@ zb_normalize_email_list() {
 
 zb_valid_domain() {
     local d="${1-}"
-    [[ "$d" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]
+    [[ ! "$d" =~ ^[0-9.]+$ ]] || return 1
+    [[ "$d" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9]$ ]]
 }
 
 zb_valid_cron_field() {
@@ -325,10 +377,13 @@ zb_valid_cron_field() {
             base="${part%/*}"
             step="${part#*/}"
             [[ "$step" =~ ^[1-9][0-9]*$ ]] || return 1
+            (( 10#$step <= max_v )) || return 1
         fi
         if [[ "$base" == "*" ]]; then
             continue
         elif [[ "$base" =~ ^[0-9]+$ ]]; then
+            # Vixie cron (Ubuntu/Debian) rejects single-value step syntax like '5/2'
+            [[ -z "$step" ]] || return 1
             (( 10#$base >= min_v && 10#$base <= max_v )) || return 1
         elif [[ "$base" =~ ^([0-9]+)-([0-9]+)$ ]]; then
             lo="${BASH_REMATCH[1]}"
@@ -380,6 +435,16 @@ zb_reset_settings_defaults() {
     FTP_PASSWORD=""
     FTP_REMOTE_DIR="/"
     FTP_SSL="no"
+    FTP_VERIFY_SSL="no"
+    GLOBAL_FTP_ENABLED="no"
+    GLOBAL_FTP_PROTOCOL="ftp"
+    GLOBAL_FTP_HOST=""
+    GLOBAL_FTP_PORT="21"
+    GLOBAL_FTP_USER=""
+    GLOBAL_FTP_PASSWORD=""
+    GLOBAL_FTP_REMOTE_DIR="/"
+    GLOBAL_FTP_SSL="no"
+    GLOBAL_FTP_VERIFY_SSL="no"
 }
 
 zb_validate_settings() {
@@ -392,7 +457,7 @@ zb_validate_settings() {
     [[ "$DISK_MIN_FREE_MB" =~ ^(0|[1-9][0-9]{0,7})$ ]] || { zb_err "Invalid DISK_MIN_FREE_MB value"; return 1; }
     [[ "$TELEGRAM_ENABLED" == "yes" || "$TELEGRAM_ENABLED" == "no" ]] || { zb_err "TELEGRAM_ENABLED must be yes or no"; return 1; }
     [[ "$TELEGRAM_TOKEN" =~ ^[A-Za-z0-9_:-]*$ ]] || { zb_err "TELEGRAM_TOKEN contains invalid characters"; return 1; }
-    [[ "$TELEGRAM_CHAT_ID" =~ ^-?[0-9]*$ ]] || { zb_err "Invalid TELEGRAM_CHAT_ID"; return 1; }
+    [[ "$TELEGRAM_CHAT_ID" =~ ^(-?[0-9]+)?$ ]] || { zb_err "Invalid TELEGRAM_CHAT_ID"; return 1; }
     [[ "$TELEGRAM_THREAD_ID" =~ ^[0-9]*$ ]] || { zb_err "Invalid TELEGRAM_THREAD_ID"; return 1; }
     [[ "$EMAIL_ALERT_ENABLED" == "yes" || "$EMAIL_ALERT_ENABLED" == "no" ]] || { zb_err "EMAIL_ALERT_ENABLED must be yes or no"; return 1; }
     [[ "$EMAIL_ALERT_LEVEL" == "all" || "$EMAIL_ALERT_LEVEL" == "failure" ]] || { zb_err "EMAIL_ALERT_LEVEL must be all or failure"; return 1; }
@@ -411,14 +476,15 @@ zb_validate_settings() {
     [[ "$FTP_PROTOCOL" == "ftp" || "$FTP_PROTOCOL" == "sftp" ]] || { zb_err "FTP_PROTOCOL must be ftp or sftp"; return 1; }
     [[ "$FTP_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$FTP_PORT >= 1 && 10#$FTP_PORT <= 65535 )) || { zb_err "FTP_PORT must be between 1 and 65535"; return 1; }
     [[ "$FTP_SSL" == "yes" || "$FTP_SSL" == "no" ]] || { zb_err "FTP_SSL must be yes or no"; return 1; }
-    [[ "$FTP_PASSWORD" != *$'\n'* && "$FTP_PASSWORD" != *$'\r'* ]] || { zb_err "FTP_PASSWORD cannot contain newlines"; return 1; }
+    [[ "${FTP_VERIFY_SSL:-no}" == "yes" || "${FTP_VERIFY_SSL:-no}" == "no" ]] || { zb_err "FTP_VERIFY_SSL must be yes or no"; return 1; }
+    [[ "$FTP_PASSWORD" != *"$ZB_NL"* && "$FTP_PASSWORD" != *"$ZB_CR"* ]] || { zb_err "FTP_PASSWORD cannot contain newlines"; return 1; }
     if [[ "$FTP_ENABLED" == "yes" ]]; then
         [[ -n "$FTP_HOST" ]] || { zb_err "FTP_ENABLED=yes requires FTP_HOST"; return 1; }
         [[ "$FTP_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { zb_err "FTP_HOST contains invalid characters"; return 1; }
         [[ -n "$FTP_USER" ]] || { zb_err "FTP_ENABLED=yes requires FTP_USER"; return 1; }
         [[ "$FTP_USER" =~ ^[A-Za-z0-9._%@+-]+$ ]] || { zb_err "FTP_USER contains invalid characters"; return 1; }
         [[ -n "$FTP_REMOTE_DIR" ]] || { zb_err "FTP_ENABLED=yes requires FTP_REMOTE_DIR"; return 1; }
-        [[ "$FTP_REMOTE_DIR" =~ ^[A-Za-z0-9._/-]+$ ]] || { zb_err "FTP_REMOTE_DIR contains invalid characters"; return 1; }
+        [[ "$FTP_REMOTE_DIR" =~ ^[A-Za-z0-9._/-]+$ && "$FTP_REMOTE_DIR" != *..* ]] || { zb_err "FTP_REMOTE_DIR contains invalid characters"; return 1; }
     fi
     return 0
 }
@@ -434,7 +500,7 @@ zb_load_settings() {
 
     local line key value
     while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line//$'\r'/}"
+        line="${line//$ZB_CR/}"
         [[ -z "$line" || "$line" == '#'* ]] && continue
         [[ "$line" == *=* ]] || { zb_err "Malformed configuration line: $line"; return 1; }
         key="${line%%=*}"
@@ -442,7 +508,7 @@ zb_load_settings() {
         case "$key" in
             DEFAULT_BACKUP_DIR) DEFAULT_BACKUP_DIR="$value" ;;
             STORE_ROOT) DEFAULT_BACKUP_DIR="$value" ;; # legacy key alias
-            CUSTOM_RESTORE_DIR|REQUIRE_MOUNTPOINT|DISK_WARN_PERCENT|DISK_MIN_FREE_MB|TELEGRAM_ENABLED|TELEGRAM_TOKEN|TELEGRAM_CHAT_ID|TELEGRAM_THREAD_ID|EMAIL_ALERT_ENABLED|EMAIL_ALERT_TO|EMAIL_ALERT_LEVEL|HOST_LABEL|FTP_ENABLED|FTP_PROTOCOL|FTP_HOST|FTP_PORT|FTP_USER|FTP_PASSWORD|FTP_REMOTE_DIR|FTP_SSL)
+            CUSTOM_RESTORE_DIR|REQUIRE_MOUNTPOINT|DISK_WARN_PERCENT|DISK_MIN_FREE_MB|TELEGRAM_ENABLED|TELEGRAM_TOKEN|TELEGRAM_CHAT_ID|TELEGRAM_THREAD_ID|EMAIL_ALERT_ENABLED|EMAIL_ALERT_TO|EMAIL_ALERT_LEVEL|HOST_LABEL|FTP_ENABLED|FTP_PROTOCOL|FTP_HOST|FTP_PORT|FTP_USER|FTP_PASSWORD|FTP_REMOTE_DIR|FTP_SSL|FTP_VERIFY_SSL)
                 printf -v "$key" '%s' "$value"
                 ;;
             KEEP_FULL_COUNT|FULL_SCHEDULE|FULL_DAY|FULL_HOUR|FULL_MINUTE)
@@ -454,7 +520,16 @@ zb_load_settings() {
                 ;;
         esac
     done < "$cfg_file"
-    zb_validate_settings
+    zb_validate_settings || return 1
+    GLOBAL_FTP_ENABLED="$FTP_ENABLED"
+    GLOBAL_FTP_PROTOCOL="$FTP_PROTOCOL"
+    GLOBAL_FTP_HOST="$FTP_HOST"
+    GLOBAL_FTP_PORT="$FTP_PORT"
+    GLOBAL_FTP_USER="$FTP_USER"
+    GLOBAL_FTP_PASSWORD="$FTP_PASSWORD"
+    GLOBAL_FTP_REMOTE_DIR="$FTP_REMOTE_DIR"
+    GLOBAL_FTP_SSL="$FTP_SSL"
+    GLOBAL_FTP_VERIFY_SSL="${FTP_VERIFY_SSL:-no}"
 }
 
 zb_save_settings() {
@@ -462,7 +537,7 @@ zb_save_settings() {
     zb_validate_settings || return 1
     local tmp
     tmp="$(mktemp "$ZB_STATE_DIR/.settings.XXXXXX")" || return 1
-    {
+    if ! {
         printf '# Zimbra Backup Global Configuration\n'
         printf 'DEFAULT_BACKUP_DIR=%s\n' "$DEFAULT_BACKUP_DIR"
         printf 'CUSTOM_RESTORE_DIR=%s\n' "$CUSTOM_RESTORE_DIR"
@@ -485,9 +560,21 @@ zb_save_settings() {
         printf 'FTP_PASSWORD=%s\n' "$FTP_PASSWORD"
         printf 'FTP_REMOTE_DIR=%s\n' "$FTP_REMOTE_DIR"
         printf 'FTP_SSL=%s\n' "$FTP_SSL"
-    } > "$tmp"
-    chmod 600 "$tmp"
-    mv -f -- "$tmp" "$ZB_SETTINGS_FILE"
+        printf 'FTP_VERIFY_SSL=%s\n' "${FTP_VERIFY_SSL:-no}"
+    } > "$tmp" || ! chmod 600 "$tmp" || ! mv -f -- "$tmp" "$ZB_SETTINGS_FILE"; then
+        rm -f -- "$tmp" 2>/dev/null || true
+        zb_err "Failed saving global configuration to $ZB_SETTINGS_FILE"
+        return 1
+    fi
+    GLOBAL_FTP_ENABLED="$FTP_ENABLED"
+    GLOBAL_FTP_PROTOCOL="$FTP_PROTOCOL"
+    GLOBAL_FTP_HOST="$FTP_HOST"
+    GLOBAL_FTP_PORT="$FTP_PORT"
+    GLOBAL_FTP_USER="$FTP_USER"
+    GLOBAL_FTP_PASSWORD="$FTP_PASSWORD"
+    GLOBAL_FTP_REMOTE_DIR="$FTP_REMOTE_DIR"
+    GLOBAL_FTP_SSL="$FTP_SSL"
+    GLOBAL_FTP_VERIFY_SSL="${FTP_VERIFY_SSL:-no}"
 }
 
 zb_check_no_symlinks() {
@@ -549,11 +636,24 @@ zb_check_disk_space() {
     local warn_pct="${2:-$DISK_WARN_PERCENT}"
     local min_mb="${3:-$DISK_MIN_FREE_MB}"
 
-    local df_line total_mb avail_mb used_pct
-    df_line="$(df -Pm -- "$dir" 2>/dev/null | tail -n 1)" || return 0
-    total_mb="$(printf '%s\n' "$df_line" | awk '{print $2}')"
-    avail_mb="$(printf '%s\n' "$df_line" | awk '{print $4}')"
-    used_pct="$(printf '%s\n' "$df_line" | awk '{gsub("%","",$5); print $5}')"
+    local df_line="" total_mb="" avail_mb="" used_pct=""
+    df_line="$(df -Pm -- "$dir" 2>/dev/null | awk 'END { print }')" || {
+        zb_err "Failed checking free disk space on '$dir' (df error or unreachable mount)."
+        return 1
+    }
+    [[ -n "$df_line" ]] || {
+        zb_err "Failed checking free disk space on '$dir' (empty df output)."
+        return 1
+    }
+    # Parse from right so filesystem sources containing spaces (e.g. CIFS/FUSE) remain accurate
+    total_mb="$(awk 'NF >= 6 { print $(NF-4) }' <<< "$df_line")"
+    avail_mb="$(awk 'NF >= 6 { print $(NF-2) }' <<< "$df_line")"
+    used_pct="$(awk 'NF >= 6 { v = $(NF-1); gsub("%", "", v); print v }' <<< "$df_line")"
+
+    if [[ ! "$avail_mb" =~ ^[0-9]+$ || ! "$total_mb" =~ ^[0-9]+$ ]]; then
+        zb_err "Unable to parse disk space output for '$dir': $df_line"
+        return 1
+    fi
 
     # Extra safety guard when backup storage shares the live /opt/zimbra partition on a real server:
     # reserve at least 2048 MB (2 GB) so Postfix, MariaDB, and OpenLDAP never stall due to 0 free space.
@@ -577,6 +677,8 @@ zb_check_disk_space() {
 }
 
 # Remove transient helper/marker files & dirs in $ZB_RUN_DIR when the exclusive operation.lock holder exits.
+# Note: Never delete .cron_* / .tg_* / .ftp_test.* here because cron sync and notify run outside operation.lock
+# and clean up their own temp files via dedicated traps.
 zb_cleanup_run_dir_temps() {
     [[ -d "$ZB_RUN_DIR" && ! -L "$ZB_RUN_DIR" ]] || return 0
     if (( ZB_LOCK_ACQUIRED == 1 )); then
@@ -589,21 +691,42 @@ zb_cleanup_run_dir_temps() {
             "$ZB_RUN_DIR"/.zm_auth* \
             "$ZB_RUN_DIR"/.zmsoap_auth_err.* \
             "$ZB_RUN_DIR"/.zmprov_ga_out.* \
+            "$ZB_RUN_DIR"/.zmprov_ga_batch.* \
             "$ZB_RUN_DIR"/.zmm_err* \
             "$ZB_RUN_DIR"/.zmp_* \
             "$ZB_RUN_DIR"/.fc_* \
-            "$ZB_RUN_DIR"/.ftp_* \
-            "$ZB_RUN_DIR"/.tg_curl.* \
-            "$ZB_RUN_DIR"/.tg_msg.* \
+            "$ZB_RUN_DIR"/.ftp_up.* \
+            "$ZB_RUN_DIR"/.ftp_prune.* \
+            "$ZB_RUN_DIR"/.ftp_rest.* \
+            "$ZB_RUN_DIR"/.ftp_mf.* \
             "$ZB_RUN_DIR"/.verify_sha* \
             "$ZB_RUN_DIR"/.cat_sort.* \
-            "$ZB_RUN_DIR"/.cron_* \
             "$ZB_RUN_DIR"/.ldif_* \
             "$ZB_RUN_DIR"/.dl_mem.* \
+            "$ZB_RUN_DIR"/.dl_batch.* \
+            "$ZB_RUN_DIR"/.dl_bout.* \
+            "$ZB_RUN_DIR"/.dls.* \
+            "$ZB_RUN_DIR"/.doms.* \
+            "$ZB_RUN_DIR"/.dom_batch.* \
+            "$ZB_RUN_DIR"/.dom_bout.* \
+            "$ZB_RUN_DIR"/.all_acc.* \
+            "$ZB_RUN_DIR"/.filtered_acc.* \
+            "$ZB_RUN_DIR"/.valid_accs.* \
+            "$ZB_RUN_DIR"/.sig_accs.* \
+            "$ZB_RUN_DIR"/.chain_arch_accs.* \
+            "$ZB_RUN_DIR"/.gone_accs.* \
+            "$ZB_RUN_DIR"/.kept_accs.* \
+            "$ZB_RUN_DIR"/.synth_accs.* \
+            "$ZB_RUN_DIR"/.incr_ff_accs.* \
             "$ZB_RUN_DIR"/.gsig* \
             "$ZB_RUN_DIR"/.acc_raw.* \
             "$ZB_RUN_DIR"/.workers_fail.* \
             "$ZB_RUN_DIR"/.synth_fail.* \
+            "$ZB_RUN_DIR"/.b_* \
+            "$ZB_RUN_DIR"/.rest_* \
+            "$ZB_RUN_DIR"/.st_* \
+            "$ZB_RUN_DIR"/.raw_* \
+            "$ZB_RUN_DIR"/.exist_* \
             "$ZB_RUN_DIR"/.deferred_status.* 2>/dev/null || true
     fi
     return 0
@@ -613,8 +736,13 @@ zb_acquire_lock() {
     zb_ensure_state_dirs || return 1
     local lock_file="${1:-$ZB_LOCK_FILE}"
     command -v flock >/dev/null 2>&1 || { zb_err "Command 'flock' not found (install util-linux)."; return 1; }
+    if [[ -L "$lock_file" ]]; then
+        zb_err "Security error: lock file cannot be a symlink ($lock_file)."
+        return 1
+    fi
     exec 9>"$lock_file" || { zb_err "Cannot open lock file: $lock_file"; return 1; }
     if ! flock -n 9; then
+        exec 9>&- 2>/dev/null || true
         zb_err "Another backup or restore process is currently running (lock: $lock_file)."
         return 1
     fi

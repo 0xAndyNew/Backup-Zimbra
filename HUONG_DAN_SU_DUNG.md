@@ -1,6 +1,6 @@
-# TÀI LIỆU HƯỚNG DẪN SỬ DỤNG CHI TIẾT `zimbra-backup` (v0.3.32)
+# TÀI LIỆU HƯỚNG DẪN SỬ DỤNG CHI TIẾT `zimbra-backup` (v0.3.33)
 
-Tài liệu này hướng dẫn **toàn diện từng bước, từng màn hình Menu TUI và từng câu lệnh CLI kèm ví dụ thực tế** cho bộ công cụ sao lưu & khôi phục hợp nhất **`zimbra-backup` v0.3.32** trên máy chủ **Zimbra Collaboration Open Source Edition (8.8.15, 9, 10)** chạy **CentOS / RHEL / AlmaLinux / Rocky Linux 7, 8, 9** và **Ubuntu 18.04, 20.04, 22.04 LTS**.
+Tài liệu này hướng dẫn **toàn diện từng bước, từng màn hình Menu TUI và từng câu lệnh CLI kèm ví dụ thực tế** cho bộ công cụ sao lưu & khôi phục hợp nhất **`zimbra-backup` v0.3.33** trên máy chủ **Zimbra Collaboration Open Source Edition (8.8.15, 9, 10)** chạy **CentOS / RHEL / AlmaLinux / Rocky Linux 7, 8, 9** và **Ubuntu 18.04, 20.04, 22.04 LTS**.
 
 ---
 
@@ -170,19 +170,19 @@ Hỗ trợ các bản phân phối RHEL, CentOS, Rocky Linux, AlmaLinux phiên b
 
 **Lệnh cài đặt hoặc nâng cấp trực tiếp 1 dòng (không động tới repo OS / yum / dnf):**
 ```bash
-curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.21/zimbra-backup-0.3.21-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
+curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/zimbra-backup-0.3.33-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
 ```
 
 Hoặc tải gói về máy rồi cài đặt thủ công:
 ```bash
 # Tải gói RPM:
-curl -fSL -o zimbra-backup-0.3.21-1.noarch.rpm \
-  https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.21/zimbra-backup-0.3.21-1.noarch.rpm
+curl -fSL -o zimbra-backup-0.3.33-1.noarch.rpm \
+  https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/zimbra-backup-0.3.33-1.noarch.rpm
 
 # Cài đặt hoặc nâng cấp đè (giữ nguyên toàn bộ Job và Crontab):
-sudo rpm -Uvh ./zimbra-backup-0.3.21-1.noarch.rpm
+sudo rpm -Uvh ./zimbra-backup-0.3.33-1.noarch.rpm
 # Hoặc cài đè lại cùng phiên bản hiện tại:
-sudo rpm -Uvh --replacepkgs ./zimbra-backup-0.3.21-1.noarch.rpm
+sudo rpm -Uvh --replacepkgs ./zimbra-backup-0.3.33-1.noarch.rpm
 ```
 
 ---
@@ -197,15 +197,15 @@ Hỗ trợ **Ubuntu 18.04, 20.04, 22.04 LTS**.
 
 **Lệnh cài đặt hoặc nâng cấp nhanh 1 dòng:**
 ```bash
-curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.21/zimbra-backup_0.3.21-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
+curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/zimbra-backup_0.3.33-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
 ```
 
 Hoặc tải gói về máy rồi cài đặt thủ công (hữu ích với máy chủ nội bộ không có Internet):
 ```bash
-curl -fSL -o zimbra-backup_0.3.21-1_all.deb \
-  https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.21/zimbra-backup_0.3.21-1_all.deb
+curl -fSL -o zimbra-backup_0.3.33-1_all.deb \
+  https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/zimbra-backup_0.3.33-1_all.deb
 
-sudo dpkg -i ./zimbra-backup_0.3.21-1_all.deb
+sudo dpkg -i ./zimbra-backup_0.3.33-1_all.deb
 ```
 
 ---
@@ -279,7 +279,7 @@ Hệ thống tự khởi tạo cấu hình chuẩn trong nền (thư mục mặc
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.32) - mail.hdll.vn
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.33) - mail.hdll.vn
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -307,7 +307,7 @@ Bấm phím **`1`** từ Main Menu để quản lý danh sách các tác vụ sa
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.21) - mail.hdll.vn
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.33) - mail.hdll.vn
   >> BACKUP JOBS & CRONTAB SCHEDULE
 ============================================================
 ID               MODE         SCHEDULE             KEEP   PAR   EN   TARGET DIRECTORY
@@ -422,7 +422,7 @@ Bấm phím **`7`**:
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.32) - mail.hdll.vn
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.33) - mail.hdll.vn
   >> GLOBAL SETTINGS & ALERTS
 ============================================================
   1) Default job backup dir   : /home/backup
@@ -876,7 +876,7 @@ Hệ thống tự động nhận diện định dạng LDIF legacy, trích xuấ
      - **Gửi thông báo tới nhiều email nhận:** Bạn có thể điền nhiều email phân tách nhau bằng dấu phẩy `,` (ví dụ: `admin@company.com, it-ops@company.com, monitoring@company.com`). Hệ thống sẽ tự động chuẩn hóa dấu chấm phẩy `;` sang dấu phẩy `,` và xác thực từng địa chỉ email theo chuẩn RFC trước khi lưu cấu hình.
      - **Lưu ý về cơ chế gửi mail thông báo sau khi chạy Job sao lưu:**
        - Lệnh gửi thử `zimbra-backup notify test-email` luôn gửi email kiểm tra trực tiếp tới danh sách người nhận để xác nhận tính năng gửi thư của Postfix hoạt động.
-       - Các Job sao lưu định kỳ sẽ kiểm tra `EMAIL_ALERT_LEVEL`: Nếu bạn để `failure` (mặc định), khi Job sao lưu thành công hoàn toàn (`[OK]`), hệ thống sẽ **chủ động không gửi email** để tránh làm đầy hộp thư quản trị viên. Nếu muốn nhận email sau mỗi lần sao lưu thành công, bạn chỉ cần đổi `EMAIL_ALERT_LEVEL=all` trong cài đặt (Menu TUI mục 7 hoặc lệnh `zimbra-backup init --email-level all`).
+       - Các Job sao lưu định kỳ sẽ kiểm tra `EMAIL_ALERT_LEVEL`: Mặc định hệ thống để `all` (gửi email báo cáo cho mọi kết quả thành công, cảnh báo và lỗi). Nếu bạn chỉ muốn nhận email khi có lỗi/cảnh báo để đỡ đầy hộp thư, hãy đổi `EMAIL_ALERT_LEVEL=failure` trong cài đặt (Menu TUI mục 7 hoặc lệnh `zimbra-backup init --email-level failure`).
      - **Lưu ý về Server Label (Alerts):** Nếu bạn đặt Server Label là địa chỉ IP thô (ví dụ: `1.55.212.58`), hệ thống mail bên ngoài (như FPT, Google, Microsoft 365) hoặc chính Postfix của Zimbra có thể từ chối nhận (reject) do vi phạm chuẩn RFC (địa chỉ người gửi không được dùng IP thuần `@1.55.212.58`).
      - **Cơ chế tối ưu địa chỉ người gửi:** Tiêu đề `From:` sẽ tự động sử dụng FQDN/domain hợp lệ của máy chủ (`zmhostname` hoặc `hostname -f`), trong khi nhãn IP vẫn được hiển thị rõ ràng trong tiêu đề và nội dung email thông báo để bạn dễ dàng nhận diện máy chủ.
      - **Cách kiểm tra:** Chạy `zimbra-backup notify test-email` hoặc vào Menu 7 bấm phím `9`. Nếu không nhận được thư, kiểm tra hàng đợi Postfix bằng lệnh `mailq` hoặc xem log `/var/log/zimbra.log`.

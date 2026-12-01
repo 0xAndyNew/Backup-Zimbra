@@ -26,13 +26,16 @@ jobs:
         run: |
           bash -n zimbra-backup bin/zimbra-backup lib/*.sh tests/run_tests.sh
           sh -n packaging/preinstall.sh packaging/preremove.sh packaging/postremove.sh
+          python3 -m py_compile packaging/build_deb.py packaging/build_rpm.py packaging/publish_release.py
 
       - name: Run Automated Test Suite
         run: |
           bash tests/run_tests.sh
 
-      - name: Build Binary Packages (.deb & .rpm)
+      - name: Build & Inspect Binary Packages (.deb & .rpm)
         run: |
           python3 packaging/build_deb.py
           python3 packaging/build_rpm.py
           ls -lh *.rpm *.deb
+          dpkg-deb -I *.deb
+          dpkg-deb -c *.deb

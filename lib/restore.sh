@@ -67,18 +67,19 @@ zb_scan_job_storage_root() {
     local filter_job="${2:-}"
     [[ -d "$job_root" && ! -L "$job_root" ]] || return 0
 
-    local p
+    local p had_nullglob=0
+    shopt -q nullglob && had_nullglob=1
     shopt -s nullglob
     for p in \
         "$job_root"/full-* \
-        "$job_root"/[0-9][0-9][0-9]-incremental-* \
+        "$job_root"/[0-9][0-9][0-9]*-incremental-* \
         "$job_root"/backup-full-* \
         "$job_root"/snapshots/backup-full-* \
         "$job_root"/snapshots/full_* \
-        "$job_root"/chain-*/[0-9][0-9][0-9]_* \
-        "$job_root"/chain_*/[0-9][0-9][0-9]_* \
-        "$job_root"/chains/chain-*/[0-9][0-9][0-9]_* \
-        "$job_root"/chains/chain_*/[0-9][0-9][0-9]_*; do
+        "$job_root"/chain-*/[0-9][0-9][0-9]*_* \
+        "$job_root"/chain_*/[0-9][0-9][0-9]*_* \
+        "$job_root"/chains/chain-*/[0-9][0-9][0-9]*_* \
+        "$job_root"/chains/chain_*/[0-9][0-9][0-9]*_*; do
         [[ -d "$p" && ! -L "$p" && "${p##*/}" != .pending.* ]] || continue
         if [[ -n "$filter_job" && -f "$p/manifest" ]] && zb_read_manifest_meta "$p/manifest"; then
             if [[ -n "${MF_JOB_ID:-}" && "$MF_JOB_ID" != "$filter_job" ]]; then
@@ -87,7 +88,7 @@ zb_scan_job_storage_root() {
         fi
         zb_register_catalog_entry "$p"
     done
-    shopt -u nullglob
+    (( had_nullglob == 1 )) || shopt -u nullglob
 }
 
 # Recursively discover valid backup snapshots under ANY user-supplied directory path.
@@ -171,29 +172,46 @@ zb_discover_backups() {
     (( count > 1 )) || return 0
 
     # Sort indices by CREATED_AT descending, then CHAIN_SEQ descending, then path descending
-    local sort_tmp
-    sort_tmp="$(mktemp "$ZB_RUN_DIR/.cat_sort.XXXXXX")" || return 0
-    local i=0 seq_val
+    zb_ensure_state_dirs >/dev/null 2>&1 || true
+    local sort_tmp=""
+    sort_tmp="$(mktemp "${ZB_RUN_DIR:-/tmp}/.cat_sort.XXXXXX" 2>/dev/null || mktemp "/tmp/.cat_sort.XXXXXX" 2>/dev/null)" || return 0
+    local i=0 seq_val dt_key p_key
     while (( i < count )); do
         seq_val="${ZB_CAT_SEQS[$i]:-0}"
         [[ "$seq_val" =~ ^[0-9]+$ ]] || seq_val=0
-        printf '%s\t%06d\t%s\t%d\n' "${ZB_CAT_DATES[$i]}" "$((10#$seq_val))" "${ZB_CAT_PATHS[$i]}" "$i" >> "$sort_tmp"
+        dt_key="${ZB_CAT_DATES[$i]:-}"
+        dt_key="${dt_key//$'\t'/ }"
+        dt_key="${dt_key//$ZB_CR/}"
+        dt_key="${dt_key//$ZB_NL/}"
+        # Keep undated/legacy entries sorted below real ISO-8601 timestamps
+        if [[ ! "$dt_key" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2} ]]; then
+            dt_key="0000-00-00T00:00:00Z"
+        fi
+        p_key="${ZB_CAT_PATHS[$i]}"
+        p_key="${p_key//$'\t'/ }"
+        p_key="${p_key//$ZB_CR/}"
+        p_key="${p_key//$ZB_NL/}"
+        printf '%s\t%06d\t%s\t%d\n' "$dt_key" "$((10#$seq_val))" "$p_key" "$i" >> "$sort_tmp"
         i=$((i + 1))
     done
 
     local -a new_paths=() new_ids=() new_jobs=() new_types=() new_dates=() new_accs=() new_bytes=() new_fmts=() new_chains=() new_seqs=()
-    local _d _s _p orig_idx
+    local _d _s _p orig_idx oi_num
     while IFS=$'\t' read -r _d _s _p orig_idx; do
-        new_paths+=("${ZB_CAT_PATHS[$orig_idx]}")
-        new_ids+=("${ZB_CAT_IDS[$orig_idx]}")
-        new_jobs+=("${ZB_CAT_JOBS[$orig_idx]}")
-        new_types+=("${ZB_CAT_TYPES[$orig_idx]}")
-        new_dates+=("${ZB_CAT_DATES[$orig_idx]}")
-        new_accs+=("${ZB_CAT_ACCOUNTS[$orig_idx]}")
-        new_bytes+=("${ZB_CAT_BYTES[$orig_idx]}")
-        new_fmts+=("${ZB_CAT_FORMATS[$orig_idx]}")
-        new_chains+=("${ZB_CAT_CHAINS[$orig_idx]}")
-        new_seqs+=("${ZB_CAT_SEQS[$orig_idx]}")
+        # Strictly validate integer index before array subscripting (prevents Bash arithmetic injection)
+        [[ "$orig_idx" =~ ^[0-9]+$ ]] || continue
+        oi_num=$((10#$orig_idx))
+        (( oi_num < count )) || continue
+        new_paths+=("${ZB_CAT_PATHS[$oi_num]}")
+        new_ids+=("${ZB_CAT_IDS[$oi_num]}")
+        new_jobs+=("${ZB_CAT_JOBS[$oi_num]}")
+        new_types+=("${ZB_CAT_TYPES[$oi_num]}")
+        new_dates+=("${ZB_CAT_DATES[$oi_num]}")
+        new_accs+=("${ZB_CAT_ACCOUNTS[$oi_num]}")
+        new_bytes+=("${ZB_CAT_BYTES[$oi_num]}")
+        new_fmts+=("${ZB_CAT_FORMATS[$oi_num]}")
+        new_chains+=("${ZB_CAT_CHAINS[$oi_num]}")
+        new_seqs+=("${ZB_CAT_SEQS[$oi_num]}")
     done < <(LC_ALL=C sort -r "$sort_tmp" 2>/dev/null || true)
     rm -f -- "$sort_tmp"
 
@@ -346,18 +364,24 @@ zb_resolve_restore_chain() {
             local -A seen_seqs=()
             for step in "${all_steps[@]}"; do
                 [[ -d "$step" ]] && step_abs="$(cd "$step" && pwd)" || step_abs="$step"
-                zb_read_manifest_meta "$step_abs/manifest" || return 1
-                [[ "${MF_CHAIN_SEQ:-}" =~ ^[0-9]+$ ]] || {
+                if ! zb_read_manifest_meta "$step_abs/manifest"; then
+                    ZB_RESTORE_CHAIN_DIRS=()
+                    return 1
+                fi
+                if [[ ! "${MF_CHAIN_SEQ:-}" =~ ^[0-9]+$ ]]; then
+                    ZB_RESTORE_CHAIN_DIRS=()
                     zb_err "Corrupted chain_seq in step manifest: $step_abs/manifest"
                     return 1
-                }
+                fi
                 cur_seq=$((10#$MF_CHAIN_SEQ))
                 if (( cur_seq <= target_seq_num )); then
                     if [[ -n "${seen_seqs[$cur_seq]:-}" ]]; then
+                        ZB_RESTORE_CHAIN_DIRS=()
                         zb_err "Duplicate chain sequence #${cur_seq} in chain '$target_chain_id' ($step_abs); refusing ambiguous restore."
                         return 1
                     fi
                     if (( cur_seq != expected_seq )); then
+                        ZB_RESTORE_CHAIN_DIRS=()
                         zb_err "Broken incremental chain '$target_chain_id': expected step #${expected_seq} before #${cur_seq} ($step_abs)."
                         return 1
                     fi
@@ -367,11 +391,14 @@ zb_resolve_restore_chain() {
                 fi
             done
             if (( ${#ZB_RESTORE_CHAIN_DIRS[@]} != target_seq_num + 1 )); then
-                zb_err "Incomplete incremental chain for '$target_dir' (found ${#ZB_RESTORE_CHAIN_DIRS[@]} steps, expected $((target_seq_num + 1)))."
+                local found_steps="${#ZB_RESTORE_CHAIN_DIRS[@]}"
+                ZB_RESTORE_CHAIN_DIRS=()
+                zb_err "Incomplete incremental chain for '$target_dir' (found ${found_steps} steps, expected $((target_seq_num + 1)))."
                 return 1
             fi
             local last_resolved="${ZB_RESTORE_CHAIN_DIRS[$((${#ZB_RESTORE_CHAIN_DIRS[@]} - 1))]}"
             if [[ "$last_resolved" != "$target_dir" ]]; then
+                ZB_RESTORE_CHAIN_DIRS=()
                 zb_err "Target snapshot '$target_dir' was not matched cleanly at the end of chain '$target_chain_id' (got: '$last_resolved')."
                 return 1
             fi
@@ -393,7 +420,8 @@ zb_inspect_snapshot() {
     local i="$ZB_SELECTED_IDX"
     local dir="$ZB_SELECTED_DIR"
 
-    zb_resolve_restore_chain "$dir" || true
+    local chain_ok=1
+    zb_resolve_restore_chain "$dir" || chain_ok=0
 
     zb_msg "============================================================"
     zb_msg "BACKUP SNAPSHOT DETAILS"
@@ -404,7 +432,9 @@ zb_inspect_snapshot() {
     zb_msg "  Created At (UTC)   : ${ZB_CAT_DATES[$i]}"
     zb_msg "  Snapshot Size      : $(zb_human_bytes "${ZB_CAT_BYTES[$i]}")"
     zb_msg "  Directory Path     : $dir"
-    if (( ${#ZB_RESTORE_CHAIN_DIRS[@]} > 1 )); then
+    if (( chain_ok == 0 )); then
+        zb_msg "  Restore Chain      : BROKEN / INCOMPLETE (cannot restore this incremental snapshot)"
+    elif (( ${#ZB_RESTORE_CHAIN_DIRS[@]} > 1 )); then
         zb_msg "  Restore Chain      : ${#ZB_RESTORE_CHAIN_DIRS[@]} sequential steps (000_full -> ... -> ${dir##*/})"
     fi
 
@@ -418,7 +448,8 @@ zb_inspect_snapshot() {
     zb_msg "ACCOUNTS IN SNAPSHOT (${ZB_CAT_ACCOUNTS[$i]}):"
     if [[ -f "$dir/accounts/active_accounts.txt" ]]; then
         local u idx=0 shown=0
-        while IFS= read -r u; do
+        while IFS= read -r u || [[ -n "$u" ]]; do
+            u="$(zb_trim "$u")"
             [[ -n "$u" ]] || continue
             idx=$((idx + 1))
             if [[ -n "$search_kw" && "${u,,}" != *"${search_kw,,}"* ]]; then
@@ -455,7 +486,7 @@ zb_select_restore_accounts() {
 
     case "$scope_kind" in
         all)
-            cp -f -- "$src_acc" "$out_file"
+            tr -d '\r' < "$src_acc" | awk 'NF { print $1 }' > "$out_file"
             ;;
         domain)
             [[ -n "$scope_arg" ]] || { zb_err "Specify at least one domain for '--domain'."; return 1; }
@@ -465,22 +496,37 @@ zb_select_restore_accounts() {
             for d in "${doms[@]+"${doms[@]}"}"; do
                 d="$(zb_trim "$d")"
                 [[ -n "$d" ]] || continue
-                awk -v sfx="@${d}" '
-                    length($0) > length(sfx) && substr($0, length($0) - length(sfx) + 1) == sfx { print }
-                ' "$src_acc" >> "$out_file"
+                zb_valid_domain "$d" || { zb_err "Invalid domain name in '--domain': $d"; return 1; }
+                tr -d '\r' < "$src_acc" | awk -v sfx="@${d,,}" '
+                    {
+                        l = tolower($1)
+                        if (length(l) > length(sfx) && substr(l, length(l) - length(sfx) + 1) == sfx) print $1
+                    }
+                ' >> "$out_file"
             done
             LC_ALL=C sort -u -o "$out_file" "$out_file"
             ;;
         users)
             [[ -n "$scope_arg" ]] || { zb_err "Specify at least one email address for '--users'."; return 1; }
             local -a usrs=()
-            local u
+            local u matched_u
             IFS=',' read -r -a usrs <<< "$scope_arg"
             for u in "${usrs[@]+"${usrs[@]}"}"; do
                 u="$(zb_trim "$u")"
                 [[ -n "$u" ]] || continue
-                if grep -Fxq -- "$u" "$src_acc" || [[ -f "$snap_dir/mailboxes/${u}.tgz" || -f "$snap_dir/accounts/${u}.ldif" ]] || { [[ -s "$snap_dir/dl/distribution_lists.txt" ]] && grep -Fxq -- "$u" "$snap_dir/dl/distribution_lists.txt"; }; then
+                zb_valid_email "$u" || { zb_err "Invalid email address in '--users': $u"; return 1; }
+                matched_u="$(tr -d '\r' < "$src_acc" | grep -Fix -m 1 -- "$u" 2>/dev/null || true)"
+                if [[ -n "$matched_u" ]]; then
+                    printf '%s\n' "$matched_u" >> "$out_file"
+                elif [[ -f "$snap_dir/mailboxes/${u}.tgz" || -f "$snap_dir/accounts/${u}.ldif" ]]; then
                     printf '%s\n' "$u" >> "$out_file"
+                elif [[ -s "$snap_dir/dl/distribution_lists.txt" ]]; then
+                    matched_u="$(tr -d '\r' < "$snap_dir/dl/distribution_lists.txt" | grep -Fix -m 1 -- "$u" 2>/dev/null || true)"
+                    if [[ -n "$matched_u" ]]; then
+                        printf '%s\n' "$matched_u" >> "$out_file"
+                    else
+                        zb_warn "Account or distribution list '$u' not found in backup snapshot ($snap_dir)."
+                    fi
                 else
                     zb_warn "Account or distribution list '$u' not found in backup snapshot ($snap_dir)."
                 fi
@@ -580,6 +626,10 @@ zb_find_password_file() {
     local snap_dir="$1" email="$2" fallback_dir="${3:-}"
     if [[ -s "$snap_dir/passwords/${email}.shadow" ]]; then
         printf '%s' "$snap_dir/passwords/${email}.shadow"
+    elif [[ -s "$snap_dir/passwords/${email}.password" ]]; then
+        printf '%s' "$snap_dir/passwords/${email}.password"
+    elif [[ -s "$snap_dir/passwords/${email}.passwd" ]]; then
+        printf '%s' "$snap_dir/passwords/${email}.passwd"
     elif [[ -s "$snap_dir/userpass/${email}.shadow" ]]; then
         printf '%s' "$snap_dir/userpass/${email}.shadow"
     elif [[ -n "$fallback_dir" && -s "$fallback_dir/passwords/${email}.shadow" ]]; then
@@ -637,6 +687,7 @@ zb_restore_ldap_metadata() {
     local target_user_override="${4:-}"
     local deferred_status_file="${5:-}"
     local only_part="${6:-all}"
+    local restore_mode="${7:-modify}"
 
     local legacy_ext_dir=""
     legacy_ext_dir="$(mktemp -d "$ZB_RUN_DIR/.legacy_ext.XXXXXX")" || return 1
@@ -648,7 +699,7 @@ zb_restore_ldap_metadata() {
     if [[ -n "$target_user_override" ]]; then
         printf '%s\n' "${target_user_override#*@}" > "$req_doms"
     elif [[ "$scope_kind" == "all" && -f "$snap_dir/domains/domains.txt" ]]; then
-        cp -f -- "$snap_dir/domains/domains.txt" "$req_doms"
+        tr -d '\r' < "$snap_dir/domains/domains.txt" | awk 'NF { print $1 }' > "$req_doms"
     else
         awk -F'@' 'NF == 2 { print $2 }' "$acc_list_file" | LC_ALL=C sort -u > "$req_doms"
     fi
@@ -657,7 +708,12 @@ zb_restore_ldap_metadata() {
     local dom b_doms=""
     b_doms="$(mktemp "$ZB_RUN_DIR/.b_doms.XXXXXX")" || { rm -f -- "$req_doms"; rm -rf -- "$legacy_ext_dir"; ZB_RESTORE_LEGACY_TMP=""; return 1; }
     while IFS= read -r dom <&3 || [[ -n "$dom" ]]; do
+        dom="$(zb_trim "$dom")"
         [[ -n "$dom" ]] || continue
+        if ! zb_valid_domain "$dom"; then
+            zb_warn "Skipping invalid domain entry in snapshot metadata: $dom"
+            continue
+        fi
         if ! zb_domain_exists "$dom"; then
             zb_log "  + Creating domain: $dom"
             printf 'cd %s\n' "$dom" >> "$b_doms"
@@ -677,21 +733,29 @@ zb_restore_ldap_metadata() {
     b_act="$(mktemp "$ZB_RUN_DIR/.b_act.XXXXXX")" || { rm -f -- "$req_doms" "$b_ca"; rm -rf -- "$legacy_ext_dir"; ZB_RESTORE_LEGACY_TMP=""; return 1; }
     b_pw="$(mktemp "$ZB_RUN_DIR/.b_pw.XXXXXX")" || { rm -f -- "$req_doms" "$b_ca" "$b_act"; rm -rf -- "$legacy_ext_dir"; ZB_RESTORE_LEGACY_TMP=""; return 1; }
 
-    # Pass 2a: Batch-create all missing accounts in 1 JVM
+    # Pass 2a: Batch-create all missing accounts in 1 JVM (record pre-existing accounts for non-destructive modes)
     local ca_seq=0
+    local -A acct_preexisted=()
     while IFS= read -r src_email <&3 || [[ -n "$src_email" ]]; do
+        src_email="$(zb_trim "$src_email")"
         [[ -n "$src_email" ]] || continue
         if [[ -s "$snap_dir/dl/distribution_lists.txt" ]]; then
-            if grep -Fxq -- "$src_email" "$snap_dir/dl/distribution_lists.txt"; then
+            if grep -Fixq -- "$src_email" "$snap_dir/dl/distribution_lists.txt"; then
                 continue
             fi
         fi
         dest_email="${target_user_override:-$src_email}"
+        if ! zb_valid_email "$dest_email"; then
+            zb_warn "Skipping invalid account email in snapshot metadata: $dest_email"
+            continue
+        fi
         if ! zb_account_exists "$dest_email"; then
             ca_seq=$((ca_seq + 1))
             local tmp_pass="Tmp$(date +%s)${ca_seq}$$Aa1!"
             zb_log "  + Creating account: $dest_email"
             printf 'ca %s %s\n' "$dest_email" "$tmp_pass" >> "$b_ca"
+        else
+            acct_preexisted["${dest_email,,}"]=1
         fi
     done 3< "$acc_list_file"
     if ! zb_zmprov_batch "$b_ca"; then
@@ -705,19 +769,26 @@ zb_restore_ldap_metadata() {
     # Pass 2b: Restore UTF-8 attributes & queue batch password hashes
     local is_cross_user_redirect=0
     while IFS= read -r src_email <&3 || [[ -n "$src_email" ]]; do
+        src_email="$(zb_trim "$src_email")"
         [[ -n "$src_email" ]] || continue
         # Skip distribution lists / groups so they are never created as mailboxes
         if [[ -s "$snap_dir/dl/distribution_lists.txt" ]]; then
-            if grep -Fxq -- "$src_email" "$snap_dir/dl/distribution_lists.txt"; then
+            if grep -Fixq -- "$src_email" "$snap_dir/dl/distribution_lists.txt"; then
                 continue
             fi
         fi
         dest_email="${target_user_override:-$src_email}"
+        zb_valid_email "$dest_email" || continue
 
-        # When redirecting restore to a different existing target user, do not overwrite their password/aliases,
-        # but temporarily activate the target account if it is non-active so REST import succeeds.
-        if [[ -n "$target_user_override" && "${target_user_override,,}" != "${src_email,,}" ]]; then
-            is_cross_user_redirect=1
+        # When redirecting restore to a different existing target user, OR restoring into a subfolder
+        # of an already-existing live account, preserve live password/attributes/filters/signatures
+        # and only temporarily activate the account if non-active so REST import succeeds.
+        if [[ ( -n "$target_user_override" && "${target_user_override,,}" != "${src_email,,}" ) || ( "$restore_mode" == "subfolder" && "$only_part" != "ldap" && -n "${acct_preexisted[${dest_email,,}]:-}" ) ]]; then
+            if [[ -n "$target_user_override" && "${target_user_override,,}" != "${src_email,,}" ]]; then
+                is_cross_user_redirect=1
+            else
+                zb_log "  * Preserving live LDAP password/attributes for existing account $dest_email (mode=subfolder)"
+            fi
             if [[ "$only_part" != "ldap" ]]; then
                 local redir_st=""
                 redir_st="$(zmprov -l ga "$dest_email" zimbraAccountStatus </dev/null 2>/dev/null | awk '/^zimbraAccountStatus:/{print $2}' | tr -d '\r' || true)"
@@ -738,6 +809,7 @@ zb_restore_ldap_metadata() {
             attrs_file="$legacy_ext_dir/attributes/${src_email}.attrs"
         fi
 
+        local had_status_attr=0
         if [[ -s "$attrs_file" ]]; then
             local -a ma_args=()
             local -A seen_ma_attrs=()
@@ -745,6 +817,9 @@ zb_restore_ldap_metadata() {
             while IFS=$'\t' read -r attr val_b64 <&4 || [[ -n "$attr" ]]; do
                 [[ -n "$attr" && -n "$val_b64" ]] || continue
                 val_decoded="$(printf '%s' "$val_b64" | base64 -d 2>/dev/null || printf '%s' "$val_b64" | base64 --decode 2>/dev/null || true)"
+                if [[ "$attr" == "zimbraAccountStatus" ]]; then
+                    had_status_attr=1
+                fi
                 if [[ "$attr" == "zimbraAccountStatus" && "$val_decoded" != "active" && "$only_part" != "ldap" ]]; then
                     # Defer setting non-active status ('closed', 'locked', 'maintenance', 'suspended')
                     # until after mailbox import, because Zimbra UserServlet/MailboxServlet rejects REST /service/home/
@@ -776,11 +851,32 @@ zb_restore_ldap_metadata() {
             fi
         fi
 
+        # If backup had no zimbraAccountStatus (e.g. raw .tgz or minimal legacy) and existing account is non-active,
+        # temporarily activate for REST import and restore live status afterward.
+        if (( had_status_attr == 0 )) && [[ "$only_part" != "ldap" && -n "${acct_preexisted[${dest_email,,}]:-}" ]]; then
+            local live_st=""
+            live_st="$(zmprov -l ga "$dest_email" zimbraAccountStatus </dev/null 2>/dev/null | awk '/^zimbraAccountStatus:/{print $2}' | tr -d '\r' || true)"
+            if [[ -n "$live_st" && "$live_st" != "active" ]]; then
+                [[ -n "$deferred_status_file" ]] && printf '%s\t%s\n' "$dest_email" "$live_st" >> "$deferred_status_file"
+                printf 'ma %s zimbraAccountStatus active\n' "$dest_email" >> "$b_act"
+            fi
+        fi
+
         local pw_file
         pw_file="$(zb_find_password_file "$snap_dir" "$src_email" "$legacy_ext_dir")"
         if [[ -n "$pw_file" && -s "$pw_file" ]]; then
             local shadow_hash
-            shadow_hash="$(head -n 1 "$pw_file" | tr -d '\r\n')"
+            # Join RFC-2849 folded continuation lines if present in legacy .shadow files
+            shadow_hash="$(awk '
+                BEGIN { out = "" }
+                {
+                    sub(/\r$/, "")
+                    if (NR == 1) { out = $0 }
+                    else if (substr($0, 1, 1) == " ") { out = out substr($0, 2) }
+                    else { exit }
+                }
+                END { printf "%s", out }
+            ' "$pw_file")"
             if [[ "$shadow_hash" == userPassword::* ]]; then
                 local pw_b64="${shadow_hash#userPassword::}"
                 pw_b64="$(zb_trim "$pw_b64")"
@@ -815,9 +911,14 @@ zb_restore_ldap_metadata() {
     local b_aaa=""
     b_aaa="$(mktemp "$ZB_RUN_DIR/.b_aaa.XXXXXX")" || { rm -f -- "$req_doms"; rm -rf -- "$legacy_ext_dir"; ZB_RESTORE_LEGACY_TMP=""; return 1; }
     while IFS= read -r src_email <&3 || [[ -n "$src_email" ]]; do
+        src_email="$(zb_trim "$src_email")"
         [[ -n "$src_email" ]] || continue
+        zb_valid_email "$src_email" || continue
+        if [[ "$restore_mode" == "subfolder" && "$only_part" != "ldap" && -n "${acct_preexisted[${src_email,,}]:-}" ]]; then
+            continue
+        fi
         if [[ -s "$snap_dir/dl/distribution_lists.txt" ]]; then
-            if grep -Fxq -- "$src_email" "$snap_dir/dl/distribution_lists.txt"; then
+            if grep -Fixq -- "$src_email" "$snap_dir/dl/distribution_lists.txt"; then
                 continue
             fi
         fi
@@ -844,7 +945,7 @@ zb_restore_ldap_metadata() {
         local dl_chk
         while IFS= read -r dl_chk <&3 || [[ -n "$dl_chk" ]]; do
             dl_chk="$(zb_trim "$dl_chk")"
-            if [[ -n "$dl_chk" ]] && grep -Fxq -- "$dl_chk" "$acc_list_file" 2>/dev/null; then
+            if [[ -n "$dl_chk" ]] && grep -Fixq -- "$dl_chk" "$acc_list_file" 2>/dev/null; then
                 restore_dls=1
                 break
             fi
@@ -862,12 +963,13 @@ zb_restore_ldap_metadata() {
             while IFS= read -r dl <&3 || [[ -n "$dl" ]]; do
                 dl="$(zb_trim "$dl")"
                 [[ -n "$dl" ]] || continue
+                zb_valid_email "$dl" || { zb_warn "Skipping invalid DL entry in snapshot metadata: $dl"; continue; }
                 dl_dom="${dl#*@}"
 
                 if [[ "$scope_kind" == "all" || "$scope_kind" == "domain" ]]; then
-                    grep -Fxq -- "$dl_dom" "$req_doms" || continue
+                    grep -Fixq -- "$dl_dom" "$req_doms" || continue
                 else
-                    grep -Fxq -- "$dl" "$acc_list_file" 2>/dev/null || continue
+                    grep -Fixq -- "$dl" "$acc_list_file" 2>/dev/null || continue
                 fi
 
                 dls_to_restore+=("$dl")
@@ -965,9 +1067,14 @@ zb_restore_ldap_metadata() {
 
     zb_log "[LDAP 5/7] Restoring email signatures..."
     while IFS= read -r src_email <&3 || [[ -n "$src_email" ]]; do
+        src_email="$(zb_trim "$src_email")"
         [[ -n "$src_email" ]] || continue
+        zb_valid_email "$src_email" || continue
+        if [[ "$restore_mode" == "subfolder" && "$only_part" != "ldap" && -n "${acct_preexisted[${src_email,,}]:-}" ]]; then
+            continue
+        fi
         if [[ -s "$snap_dir/dl/distribution_lists.txt" ]]; then
-            if grep -Fxq -- "$src_email" "$snap_dir/dl/distribution_lists.txt"; then
+            if grep -Fixq -- "$src_email" "$snap_dir/dl/distribution_lists.txt"; then
                 continue
             fi
         fi
@@ -1001,9 +1108,14 @@ zb_restore_ldap_metadata() {
 
     zb_log "[LDAP 6/7] Restoring Sieve mail filters..."
     while IFS= read -r src_email <&3 || [[ -n "$src_email" ]]; do
+        src_email="$(zb_trim "$src_email")"
         [[ -n "$src_email" ]] || continue
+        zb_valid_email "$src_email" || continue
+        if [[ "$restore_mode" == "subfolder" && "$only_part" != "ldap" && -n "${acct_preexisted[${src_email,,}]:-}" ]]; then
+            continue
+        fi
         if [[ -s "$snap_dir/dl/distribution_lists.txt" ]]; then
-            if grep -Fxq -- "$src_email" "$snap_dir/dl/distribution_lists.txt"; then
+            if grep -Fixq -- "$src_email" "$snap_dir/dl/distribution_lists.txt"; then
                 continue
             fi
         fi
@@ -1029,7 +1141,8 @@ zb_restore_ldap_metadata() {
         while IFS= read -r adm <&3 || [[ -n "$adm" ]]; do
             adm="$(zb_trim "$adm")"
             [[ -n "$adm" ]] || continue
-            if [[ "$scope_kind" == "all" ]] || grep -Fxq -- "$adm" "$acc_list_file" 2>/dev/null; then
+            zb_valid_email "$adm" || { zb_warn "Skipping invalid admin entry in snapshot metadata: $adm"; continue; }
+            if [[ "$scope_kind" == "all" ]] || grep -Fixq -- "$adm" "$acc_list_file" 2>/dev/null; then
                 zb_log "  + Restoring admin rights: $adm"
                 printf 'ma %s zimbraIsAdminAccount TRUE\n' "$adm" >> "$b_adm"
                 restored_any_adm=1
@@ -1214,10 +1327,10 @@ zb_run_restore() (
         if [[ -t 0 ]]; then
             local confirm=""
             if [[ "$mode" == "reset" ]]; then
-                read -r -p "WARNING: Mode 'reset' WIPES current mailbox data before importing! Type 'RESET' to confirm: " confirm
+                read -r -p "WARNING: Mode 'reset' WIPES current mailbox data before importing! Type 'RESET' to confirm: " confirm || confirm=""
                 [[ "$confirm" == "RESET" ]] || { zb_info "Restore canceled."; return 0; }
             else
-                read -r -p "Proceed with restore now? [y/N]: " confirm
+                read -r -p "Proceed with restore now? [y/N]: " confirm || confirm=""
                 [[ "$confirm" =~ ^[Yy]$ ]] || { zb_info "Restore canceled."; return 0; }
             fi
         else
@@ -1232,10 +1345,16 @@ zb_run_restore() (
 
     local start_ts step_dir
     start_ts="$(date +%s)"
-    zb_log "Verifying backup chain integrity before restore ($chain_len step(s))..."
-    for step_dir in "${ZB_RESTORE_CHAIN_DIRS[@]}"; do
+    local -a verify_steps=("${ZB_RESTORE_CHAIN_DIRS[@]}")
+    local skip_mb_verify=0
+    if [[ "$only_part" == "ldap" ]]; then
+        verify_steps=("$target_snap")
+        skip_mb_verify=1
+    fi
+    zb_log "Verifying backup integrity before restore (${#verify_steps[@]} step(s), components=${only_part})..."
+    for step_dir in "${verify_steps[@]}"; do
         if [[ -f "$step_dir/manifest" ]]; then
-            if ! zb_verify_snapshot_dir "$step_dir" "0" "$acc_list"; then
+            if ! zb_verify_snapshot_dir "$step_dir" "0" "$acc_list" "$skip_mb_verify"; then
                 local elapsed=$(( $(date +%s) - start_ts ))
                 zb_notify "error" "Restore FAILED - Integrity verification error" "Type       : Restore Integrity Check
 Status     : FAILED (Verification error on ${step_dir##*/})
@@ -1259,7 +1378,7 @@ Log        : ${ZB_CURRENT_LOG}"
 
     # Restore LDAP metadata from the target point-in-time snapshot (latest state in chain)
     if [[ "$only_part" == "all" || "$only_part" == "ldap" ]]; then
-        if ! zb_restore_ldap_metadata "$target_snap" "$scope_kind" "$acc_list" "$target_user" "$deferred_status_file" "$only_part"; then
+        if ! zb_restore_ldap_metadata "$target_snap" "$scope_kind" "$acc_list" "$target_user" "$deferred_status_file" "$only_part" "$mode"; then
             local elapsed=$(( $(date +%s) - start_ts ))
             zb_notify "error" "Restore FAILED - LDAP metadata restoration error" "Type       : Restore LDAP Metadata
 Status     : FAILED (Failed restoring LDAP domain and account metadata)
@@ -1282,7 +1401,7 @@ Log        : ${ZB_CURRENT_LOG}"
                 while IFS= read -r chk_u <&3 || [[ -n "$chk_u" ]]; do
                     [[ -n "$chk_u" ]] || continue
                     d_acc="${target_user:-$chk_u}"
-                    cur_st="$(zmprov -l ga "$d_acc" zimbraAccountStatus </dev/null 2>/dev/null | awk '/^zimbraAccountStatus:/{print $2}' || true)"
+                    cur_st="$(zmprov -l ga "$d_acc" zimbraAccountStatus </dev/null 2>/dev/null | awk '/^zimbraAccountStatus:/{print $2}' | tr -d '\r' || true)"
                     if [[ "$cur_st" != "active" && -n "$cur_st" ]]; then
                         zb_zmprov_write ma "$d_acc" zimbraAccountStatus active || true
                         printf '%s\t%s\n' "$d_acc" "$cur_st" >> "$deferred_status_file"
@@ -1457,7 +1576,7 @@ Log        : ${ZB_CURRENT_LOG}"
     if (( acc_count == 1 )); then
         local single_email=""
         if [[ -s "$acc_list" ]]; then
-            read -r single_email < "$acc_list"
+            read -r single_email < "$acc_list" || true
             single_email="$(zb_trim "$single_email")"
         fi
         if (( fail_mbox > 0 )); then
@@ -1571,6 +1690,7 @@ zb_cli_backup() {
         inspect|show)
             [[ $# -ge 1 ]] || { zb_err "Usage: zimbra-backup backup inspect <index|backup_id|path> [--job <id>|--dir <path>] [--search <kw>]"; return 1; }
             local sel="$1" search_kw=""
+            [[ "$sel" == /* ]] && sel="$(zb_normalize_dir_input "$sel")"
             shift
             while (( $# > 0 )); do
                 case "$1" in
@@ -1585,6 +1705,7 @@ zb_cli_backup() {
         verify)
             [[ $# -ge 1 ]] || { zb_err "Usage: zimbra-backup backup verify <index|backup_id|path> [--job <id>|--dir <path>]"; return 1; }
             local vsel="$1"
+            [[ "$vsel" == /* ]] && vsel="$(zb_normalize_dir_input "$vsel")"
             shift
             while (( $# > 0 )); do
                 case "$1" in
@@ -1700,7 +1821,7 @@ _zb_ftp_prepare_ctx() {
     proto="${proto,,}"
 
     [[ -n "$host" && -n "$user" ]] || { zb_err "FTP/SFTP host and username are required."; return 1; }
-    [[ "$host" != *[[:space:]]* && "$host" != */* && "$host" != *@* ]] || { zb_err "Invalid FTP/SFTP host '$host'."; return 1; }
+    [[ "$host" =~ ^[A-Za-z0-9.-]+$ ]] || { zb_err "Invalid FTP/SFTP host '$host'."; return 1; }
     [[ "$proto" == "ftp" || "$proto" == "sftp" ]] || { zb_err "Invalid FTP protocol '$proto' (use ftp or sftp)."; return 1; }
 
     port="$(zb_trim "$port")"
@@ -1731,14 +1852,19 @@ _zb_ftp_prepare_ctx() {
     ZB_FTP_EFF_PROTO="$proto"
     ZB_FTP_EFF_PORT="$port"
     ZB_FTP_REMOTE_BASE="$remote_dir"
-    ZB_FTP_CURL_ARGS=(--fail --silent --show-error --connect-timeout 15 -K "$ZB_FTP_CURL_CFG")
+    ZB_FTP_CURL_ARGS=(--fail --silent --show-error --globoff --connect-timeout 15 -K "$ZB_FTP_CURL_CFG")
     if [[ "$proto" == "sftp" ]]; then
         ZB_FTP_BASE_URL="sftp://${host}:${port}"
-        ZB_FTP_CURL_ARGS+=(--insecure)
+        if [[ "${FTP_VERIFY_SSL:-no}" != "yes" ]]; then
+            ZB_FTP_CURL_ARGS+=(--insecure)
+        fi
     else
         ZB_FTP_BASE_URL="ftp://${host}:${port}"
         if [[ "$ssl" == "yes" ]]; then
-            ZB_FTP_CURL_ARGS+=(--ssl-reqd --insecure)
+            ZB_FTP_CURL_ARGS+=(--ssl-reqd)
+            if [[ "${FTP_VERIFY_SSL:-no}" != "yes" ]]; then
+                ZB_FTP_CURL_ARGS+=(--insecure)
+            fi
         fi
     fi
     return 0
@@ -1756,7 +1882,7 @@ _zb_ftp_is_known_file_name() {
     local e="$1"
     case "$e" in
         manifest|README|README.*|LICENSE|LICENSE.*|VERSION|SHA256SUMS|SHA256SUMS.*) return 0 ;;
-        *.tar|*.tar.gz|*.tgz|*.zip|*.gz|*.bz2|*.xz|*.manifest|*.txt|*.ldif|*.attrs|*.passwd|*.password|*.sig|*.sha256|*.log|*.conf|*.json|*.sieve|*.aliases|*.members|*.empty|*.md) return 0 ;;
+        *.tar|*.tar.gz|*.tgz|*.zip|*.gz|*.bz2|*.xz|*.manifest|*.txt|*.ldif|*.attrs|*.shadow|*.passwd|*.password|*.sig|*.sigs|*.sha256|*.log|*.conf|*.json|*.sieve|*.aliases|*.members|*.empty|*.md) return 0 ;;
     esac
     return 1
 }
@@ -1858,18 +1984,21 @@ _zb_ftp_infer_date_from_name() {
     local fname="$1"
     awk -v s="$fname" 'BEGIN {
         sub(/\.(tar\.gz|tgz|tar|manifest)$/, "", s)
+        sub(/_[0-9]+$/, "", s)
         hms = "00:00:00"
         if (match(s, /[_-][0-9][0-9][0-9][0-9][0-9][0-9]$/)) {
             raw_h = substr(s, RSTART + 1, 6)
             hms = substr(raw_h, 1, 2) ":" substr(raw_h, 3, 2) ":" substr(raw_h, 5, 2)
             s = substr(s, 1, RSTART - 1)
         }
-        if (match(s, /[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9](_[0-9]+)?$/)) {
+        if (match(s, /[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9]$/)) {
             dd = substr(s, RSTART, 2)
             mm = substr(s, RSTART + 3, 2)
             yy = substr(s, RSTART + 6, 4)
             printf "%s-%s-%s %s", yy, mm, dd, hms
-        } else if (match(s, /[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9](_[0-9]+)?$/)) {
+        } else if (match(s, /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/)) {
+            printf "%s %s", substr(s, RSTART, 10), hms
+        } else if (match(s, /[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/)) {
             ymd = substr(s, RSTART, 8)
             printf "%s-%s-%s %s", substr(ymd,1,4), substr(ymd,5,2), substr(ymd,7,2), hms
         } else {
@@ -2008,7 +2137,7 @@ _zb_ftp_discover_backups_impl() {
                 *)
                     if ! _zb_ftp_is_known_file_name "$entry"; then
                         case "$entry" in
-                            domains|passwords|attributes|dl|signature|filters) ;;
+                            domains|admins|passwords|attributes|aliases|dl|signature|signatures|filters) ;;
                             *) candidate_subdirs+=("$entry") ;;
                         esac
                     fi
@@ -2029,16 +2158,18 @@ _zb_ftp_discover_backups_impl() {
             fi
             if (( valid_unpacked == 1 )); then
                 local parent_url="$d_url" snap_lbl="${p_path%/}"
+                local disp_name=""
                 if [[ "$p_path" != "/" ]]; then
                     parent_url="${d_url%/*/}/"
+                    disp_name="${snap_lbl}/ [unpacked]"
                 else
-                    snap_lbl="/"
+                    disp_name="/ [unpacked]"
                 fi
                 if [[ -z "${seen_urls[$d_url]:-}" ]]; then
                     seen_urls["$d_url"]=1
                     raw_urls+=("$d_url")
                     raw_dirs+=("$parent_url")
-                    raw_names+=("${snap_lbl}/ [unpacked]")
+                    raw_names+=("$disp_name")
                     raw_mfs+=("${d_url}manifest")
                     raw_kinds+=("unpacked_snap")
                     raw_jobs_hint+=("")
@@ -2053,12 +2184,13 @@ _zb_ftp_discover_backups_impl() {
         if (( has_manifest == 0 && has_accounts == 1 && has_mailboxes == 1 )); then
             local acct_raw="" acct_rc=0
             acct_raw="$(_zb_ftp_list_dir_entries "${d_url}accounts/")" || acct_rc=$?
-            if (( acct_rc == 0 )) && printf '%s\n' "$acct_raw" | grep -Fxq "active_accounts.txt"; then
-                local parent_url="$d_url" snap_lbl="${p_path%/}" leg_cnt="?"
+            if (( acct_rc == 0 )) && grep -Fxq "active_accounts.txt" <<< "$acct_raw"; then
+                local parent_url="$d_url" snap_lbl="${p_path%/}" leg_cnt="?" disp_name=""
                 if [[ "$p_path" != "/" ]]; then
                     parent_url="${d_url%/*/}/"
+                    disp_name="${snap_lbl}/ [unpacked]"
                 else
-                    snap_lbl="/"
+                    disp_name="/ [unpacked]"
                 fi
                 leg_cnt="$(curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 15 "${d_url}accounts/active_accounts.txt" 2>/dev/null | awk 'NF{c++} END{print c+0}' || printf '?')"
                 [[ "$leg_cnt" =~ ^[0-9]+$ ]] || leg_cnt="?"
@@ -2066,7 +2198,7 @@ _zb_ftp_discover_backups_impl() {
                     seen_urls["$d_url"]=1
                     raw_urls+=("$d_url")
                     raw_dirs+=("$parent_url")
-                    raw_names+=("${snap_lbl}/ [unpacked]")
+                    raw_names+=("$disp_name")
                     raw_mfs+=("")
                     raw_kinds+=("unpacked_snap")
                     raw_jobs_hint+=("legacy")
@@ -2239,27 +2371,38 @@ _zb_ftp_discover_backups_impl() {
                 local sv="${ZB_FTP_SEQS[$i]:-0}"
                 [[ "$sv" =~ ^[0-9]+$ ]] || sv=0
                 local dt="${ZB_FTP_DATES[$i]:-unknown}"
-                [[ -n "$dt" ]] || dt="unknown"
-                printf '%s\t%06d\t%s\t%d\n' "$dt" "$((10#$sv))" "${ZB_FTP_NAMES[$i]}" "$i" >> "$resort_tmp"
+                dt="${dt//$'\t'/ }"
+                dt="${dt//$ZB_CR/}"
+                dt="${dt//$ZB_NL/}"
+                if [[ ! "$dt" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2} ]]; then
+                    dt="0000-00-00T00:00:00Z"
+                fi
+                local nm_k="${ZB_FTP_NAMES[$i]}"
+                nm_k="${nm_k//$'\t'/ }"
+                nm_k="${nm_k//$ZB_CR/}"
+                nm_k="${nm_k//$ZB_NL/}"
+                printf '%s\t%06d\t%s\t%d\n' "$dt" "$((10#$sv))" "$nm_k" "$i" >> "$resort_tmp"
                 i=$((i + 1))
             done
             local -a n_urls=() n_dirs=() n_names=() n_mfs=() n_kinds=() n_jobs=() n_types=() n_rtypes=() n_dates=() n_accs=() n_bytes=() n_chains=() n_seqs=()
-            local _d _s _nm s_orig
+            local _d _s _nm s_orig si_num
             while IFS=$'\t' read -r _d _s _nm s_orig; do
                 [[ "$s_orig" =~ ^[0-9]+$ ]] || continue
-                n_urls+=("${ZB_FTP_URLS[$s_orig]}")
-                n_dirs+=("${ZB_FTP_DIRS[$s_orig]}")
-                n_names+=("${ZB_FTP_NAMES[$s_orig]}")
-                n_mfs+=("${ZB_FTP_MF_URLS[$s_orig]}")
-                n_kinds+=("${ZB_FTP_KINDS[$s_orig]}")
-                n_jobs+=("${ZB_FTP_JOBS[$s_orig]}")
-                n_types+=("${ZB_FTP_TYPES[$s_orig]}")
-                n_rtypes+=("${ZB_FTP_RAW_TYPES[$s_orig]}")
-                n_dates+=("${ZB_FTP_DATES[$s_orig]}")
-                n_accs+=("${ZB_FTP_ACCOUNTS[$s_orig]}")
-                n_bytes+=("${ZB_FTP_BYTES[$s_orig]}")
-                n_chains+=("${ZB_FTP_CHAINS[$s_orig]}")
-                n_seqs+=("${ZB_FTP_SEQS[$s_orig]}")
+                si_num=$((10#$s_orig))
+                (( si_num < out_pos )) || continue
+                n_urls+=("${ZB_FTP_URLS[$si_num]}")
+                n_dirs+=("${ZB_FTP_DIRS[$si_num]}")
+                n_names+=("${ZB_FTP_NAMES[$si_num]}")
+                n_mfs+=("${ZB_FTP_MF_URLS[$si_num]}")
+                n_kinds+=("${ZB_FTP_KINDS[$si_num]}")
+                n_jobs+=("${ZB_FTP_JOBS[$si_num]}")
+                n_types+=("${ZB_FTP_TYPES[$si_num]}")
+                n_rtypes+=("${ZB_FTP_RAW_TYPES[$si_num]}")
+                n_dates+=("${ZB_FTP_DATES[$si_num]}")
+                n_accs+=("${ZB_FTP_ACCOUNTS[$si_num]}")
+                n_bytes+=("${ZB_FTP_BYTES[$si_num]}")
+                n_chains+=("${ZB_FTP_CHAINS[$si_num]}")
+                n_seqs+=("${ZB_FTP_SEQS[$si_num]}")
             done < <(LC_ALL=C sort -r "$resort_tmp" 2>/dev/null || true)
             rm -f -- "$resort_tmp"
             if (( ${#n_urls[@]} == out_pos )); then
@@ -2420,12 +2563,21 @@ _zb_ftp_resolve_remote_chain_impl() {
                 if [[ "$s_raw" =~ ^[0-9]+$ ]]; then
                     local s_num=$((10#$s_raw))
                     if (( s_num <= target_seq_num )); then
+                        if [[ -n "${step_idx_by_seq[$s_num]:-}" ]]; then
+                            zb_err "Ambiguous remote chain '$target_chain': duplicate sequence #${s_num} found ('${ZB_FTP_NAMES[${step_idx_by_seq[$s_num]}]}' and '${ZB_FTP_NAMES[$i]}'). Refusing unsafe restore."
+                            return 1
+                        fi
                         step_idx_by_seq["$s_num"]="$i"
                     fi
                 fi
             fi
             i=$((i + 1))
         done
+
+        if [[ "${step_idx_by_seq[$target_seq_num]:-}" != "$sel_idx" ]]; then
+            zb_err "Selected snapshot '$target_name' did not match chain '$target_chain' sequence #${target_seq_num}."
+            return 1
+        fi
 
         local exp=0 sum_b=0
         while (( exp <= target_seq_num )); do
@@ -2452,20 +2604,31 @@ _zb_ftp_resolve_remote_chain_impl() {
     fi
 
     # 2. Fallback chronological chain grouping (when remote .manifest files were omitted)
-    local -a dir_names=() sorted_names=()
+    local -a dir_leaves=() sorted_leaves=()
+    local -A leaf_to_idx=()
     i=0
     while (( i < total )); do
-        [[ "${ZB_FTP_DIRS[$i]}" == "$target_dir" ]] && dir_names+=("${ZB_FTP_NAMES[$i]}")
+        if [[ "${ZB_FTP_DIRS[$i]}" == "$target_dir" && "${ZB_FTP_KINDS[$i]:-archive}" != "raw_tgz_dir" ]]; then
+            local norm_leaf="${ZB_FTP_NAMES[$i]% \[unpacked\]}"
+            norm_leaf="${norm_leaf%/}"
+            norm_leaf="${norm_leaf##*/}"
+            [[ -n "$norm_leaf" ]] || { i=$((i + 1)); continue; }
+            dir_leaves+=("$norm_leaf")
+            leaf_to_idx["$norm_leaf"]="$i"
+        fi
         i=$((i + 1))
     done
+    local target_leaf="${target_name% \[unpacked\]}"
+    target_leaf="${target_leaf%/}"
+    target_leaf="${target_leaf##*/}"
     local nm
     while IFS= read -r nm; do
-        [[ -n "$nm" ]] && sorted_names+=("$nm")
-    done < <(printf '%s\n' "${dir_names[@]}" | zb_sort_backup_names_chronologically || true)
+        [[ -n "$nm" ]] && sorted_leaves+=("$nm")
+    done < <(printf '%s\n' "${dir_leaves[@]+"${dir_leaves[@]}"}" | zb_sort_backup_names_chronologically || true)
 
     local t_pos=-1 s_pos=0
-    while (( s_pos < ${#sorted_names[@]} )); do
-        if [[ "${sorted_names[$s_pos]}" == "$target_name" ]]; then
+    while (( s_pos < ${#sorted_leaves[@]} )); do
+        if [[ "${sorted_leaves[$s_pos]}" == "$target_leaf" ]]; then
             t_pos="$s_pos"
             break
         fi
@@ -2475,7 +2638,7 @@ _zb_ftp_resolve_remote_chain_impl() {
 
     local full_pos=-1 scan_pos="$t_pos"
     while (( scan_pos >= 0 )); do
-        local s_nm="${sorted_names[$scan_pos]}"
+        local s_nm="${sorted_leaves[$scan_pos]}"
         if [[ "$s_nm" == full-* || "$s_nm" == backup-full-* || "$s_nm" == 000[_-]* ]]; then
             full_pos="$scan_pos"
             break
@@ -2485,32 +2648,28 @@ _zb_ftp_resolve_remote_chain_impl() {
     (( full_pos >= 0 )) || { zb_err "Cannot find base Full snapshot before '$target_name' on FTP server."; return 1; }
 
     local c_stem
-    c_stem="$(_zb_ftp_archive_stem "${sorted_names[$full_pos]}")"
+    c_stem="$(_zb_ftp_archive_stem "${sorted_leaves[$full_pos]}")"
     ZB_FTP_RESOLVED_CHAIN_ID="$c_stem"
     local step_k="$full_pos" expected_k=0 sum_b=0
     while (( step_k <= t_pos )); do
-        local cur_nm="${sorted_names[$step_k]}"
+        local cur_nm="${sorted_leaves[$step_k]}"
         local cur_seq=0
-        if [[ "$cur_nm" =~ ^([0-9]{3})[-_] ]]; then
+        if [[ "$cur_nm" =~ ^([0-9]{3,})[-_] ]]; then
             cur_seq=$((10#${BASH_REMATCH[1]}))
         fi
         if (( cur_seq != expected_k )); then
             zb_err "Broken incremental sequence on FTP before '$target_name': expected step #${expected_k}, found '${cur_nm}'."
             return 1
         fi
-        i=0
-        while (( i < total )); do
-            if [[ "${ZB_FTP_DIRS[$i]}" == "$target_dir" && "${ZB_FTP_NAMES[$i]}" == "$cur_nm" ]]; then
-                ZB_FTP_RESOLVED_URLS+=("${ZB_FTP_URLS[$i]}")
-                ZB_FTP_RESOLVED_MF_URLS+=("${ZB_FTP_MF_URLS[$i]}")
-                ZB_FTP_RESOLVED_NAMES+=("$cur_nm")
-                ZB_FTP_RESOLVED_KINDS+=("${ZB_FTP_KINDS[$i]:-archive}")
-                local sb="${ZB_FTP_BYTES[$i]:-0}"
-                [[ "$sb" =~ ^[0-9]+$ ]] && sum_b=$((sum_b + sb))
-                break
-            fi
-            i=$((i + 1))
-        done
+        local hit_i="${leaf_to_idx[$cur_nm]:-}"
+        if [[ -n "$hit_i" ]]; then
+            ZB_FTP_RESOLVED_URLS+=("${ZB_FTP_URLS[$hit_i]}")
+            ZB_FTP_RESOLVED_MF_URLS+=("${ZB_FTP_MF_URLS[$hit_i]}")
+            ZB_FTP_RESOLVED_NAMES+=("${ZB_FTP_NAMES[$hit_i]}")
+            ZB_FTP_RESOLVED_KINDS+=("${ZB_FTP_KINDS[$hit_i]:-archive}")
+            local sb="${ZB_FTP_BYTES[$hit_i]:-0}"
+            [[ "$sb" =~ ^[0-9]+$ ]] && sum_b=$((sum_b + sb))
+        fi
         expected_k=$((expected_k + 1))
         step_k=$((step_k + 1))
     done
@@ -2538,29 +2697,45 @@ _zb_ftp_extract_archive_safe() {
     local dest_dir="$2"
     local archive_name="$3"
 
-    local -a list_args=(-tf) extract_args=(-xf)
+    local -a vlist_args=(-tvf) extract_args=(-xf)
     if [[ "$archive_name" == *.tar.gz || "$archive_name" == *.tgz ]]; then
-        list_args=(-tzf)
+        vlist_args=(-tzvf)
         extract_args=(-xzf)
     fi
 
     local list_out=""
-    list_out="$(tar "${list_args[@]}" "$archive_file" 2>/dev/null)" || {
+    list_out="$(LC_ALL=C tar "${vlist_args[@]}" "$archive_file" 2>/dev/null)" || {
         zb_err "Corrupted or unreadable tar archive downloaded from FTP: $archive_name"
         return 1
     }
 
+    # Security invariant (Tar Slip defense): reject symlinks ('l'), hardlinks ('h'), devices ('b'/'c'),
+    # FIFOs ('p'), absolute paths ('/...'), and parent traversals ('..') before extracting.
     local bad_entry=""
-    bad_entry="$(printf '%s\n' "$list_out" | awk '
-        /^\// { print; exit }
-        /(^|\/)\.\.(\/|$)/ { print; exit }
-    ')"
+    bad_entry="$(awk '
+        NF >= 6 {
+            mode = $1
+            t = substr(mode, 1, 1)
+            if (t != "-" && t != "d") {
+                print "disallowed entry type (" mode "): " $0
+                exit
+            }
+            # Extract path column (column 6 onward in standard GNU tar -tvf output)
+            line = $0
+            sub(/^[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+/, "", line)
+            if (line ~ /^\// || line ~ /(^|\/)\.\.(\/|$)/) {
+                print line
+                exit
+            }
+        }
+    ' <<< "$list_out")"
     if [[ -n "$bad_entry" ]]; then
-        zb_err "Unsafe path traversal entry inside FTP archive '$archive_name': $bad_entry"
+        zb_err "Unsafe path traversal or symlink entry inside FTP archive '$archive_name': $bad_entry"
         return 1
     fi
 
-    tar "${extract_args[@]}" "$archive_file" -C "$dest_dir" || {
+    tar --no-same-owner --no-same-permissions "${extract_args[@]}" "$archive_file" -C "$dest_dir" 2>/dev/null || \
+        tar "${extract_args[@]}" "$archive_file" -C "$dest_dir" || {
         zb_err "Failed extracting archive '$archive_name' into '$dest_dir'."
         return 1
     }
@@ -2603,7 +2778,7 @@ _zb_ftp_download_tree_url() {
         local is_dir=0
         if (( depth < max_depth )) && ! _zb_ftp_is_known_file_name "$entry"; then
             case "$entry" in
-                domains|accounts|passwords|attributes|dl|signature|filters|mailboxes)
+                domains|admins|accounts|passwords|attributes|aliases|dl|signature|signatures|filters|mailboxes)
                     is_dir=1
                     ;;
                 *)
@@ -2656,10 +2831,11 @@ _zb_ftp_stage_raw_tgz_dir() {
             *@*.ldif)
                 _zb_ftp_download_file "${rdir_url}${entry}" "${ldir}/accounts/${entry}" || true
                 ;;
-            *@*.password|*@*.passwd)
-                local pw_email="${entry%.password}"
+            *@*.shadow|*@*.password|*@*.passwd)
+                local pw_email="${entry%.shadow}"
+                pw_email="${pw_email%.password}"
                 pw_email="${pw_email%.passwd}"
-                _zb_ftp_download_file "${rdir_url}${entry}" "${ldir}/passwords/${pw_email}.password" || true
+                _zb_ftp_download_file "${rdir_url}${entry}" "${ldir}/passwords/${pw_email}.shadow" || true
                 ;;
             domains.txt)
                 _zb_ftp_download_file "${rdir_url}${entry}" "${ldir}/domains/domains.txt" || true
@@ -2709,16 +2885,25 @@ _zb_ftp_download_restore_stage_impl() {
     zb_check_disk_space "$stage_base" "$DISK_WARN_PERCENT" "$DISK_MIN_FREE_MB" || return 1
 
     if [[ "${ZB_FTP_RESOLVED_BYTES:-0}" =~ ^[0-9]+$ ]] && (( ZB_FTP_RESOLVED_BYTES > 0 )); then
-        local avail_kb=0 need_kb=0
-        avail_kb="$(df -Pk -- "$stage_base" 2>/dev/null | awk 'NR==2 {print $4}')"
-        need_kb=$(( ZB_FTP_RESOLVED_BYTES / 1024 ))
+        local avail_kb=0 need_bytes="$ZB_FTP_RESOLVED_BYTES" need_kb=0
+        # Packed archives temporarily coexist with extracted output on disk -> require 2x space
+        local k_check
+        for k_check in "${ZB_FTP_RESOLVED_KINDS[@]+"${ZB_FTP_RESOLVED_KINDS[@]}"}"; do
+            if [[ "${k_check:-archive}" == "archive" ]]; then
+                need_bytes=$(( ZB_FTP_RESOLVED_BYTES * 2 ))
+                break
+            fi
+        done
+        avail_kb="$(df -Pk -- "$stage_base" 2>/dev/null | awk 'NR==2 {print $(NF-2)}')"
+        need_kb=$(( need_bytes / 1024 ))
         if [[ "$avail_kb" =~ ^[0-9]+$ ]] && (( avail_kb > 0 && avail_kb < need_kb )); then
-            zb_err "Insufficient disk space in '$stage_base': available $(zb_human_bytes $((avail_kb * 1024))), backup requires at least $(zb_human_bytes "$ZB_FTP_RESOLVED_BYTES")."
+            zb_err "Insufficient disk space in '$stage_base': available $(zb_human_bytes $((avail_kb * 1024))), staging & extraction requires at least $(zb_human_bytes "$need_bytes")."
             return 1
         fi
     fi
 
     _zb_dl_pending_stage="$stage_base/.pending.ftp_restore.$$.$(date +%H%M%S)"
+    ZB_FTP_ACTIVE_PENDING_STAGE="$_zb_dl_pending_stage"
     zb_mkdir_secure "$_zb_dl_pending_stage" || return 1
     _zb_ftp_prepare_ctx "$proto" "$host" "$port" "$user" "$pass" "$remote_dir" "$ssl" || return 1
 
@@ -2753,7 +2938,9 @@ _zb_ftp_download_restore_stage_impl() {
 
         local step_rel="$stem"
         if (( count > 1 )); then
-            step_rel="chain-${chain_safe_id}/${stem}"
+            # Prefix with canonical 000_, 001_, ... so zb_list_chain_steps always discovers every step
+            # regardless of remote archive prefix (e.g. backup-full-*, 000-full-*, 001-incr-*)
+            step_rel="chain-${chain_safe_id}/$(printf '%03d' "$i")_${stem}"
         fi
         local step_dest="${_zb_dl_pending_stage}/${step_rel}"
         zb_mkdir_secure "$step_dest" || return 1
@@ -2790,18 +2977,19 @@ _zb_ftp_download_restore_stage_impl() {
                 done
                 (( _had_ng == 1 )) || shopt -u nullglob
                 if (( ${#subdirs[@]} == 1 )) && [[ -f "${subdirs[0]}/manifest" || -f "${subdirs[0]}/accounts/active_accounts.txt" ]]; then
-                    local inner="${subdirs[0]}" item _had_ng2=0 _had_dg2=0
+                    local inner="${subdirs[0]}" unwrap_tmp="${step_dest}/.unwrap_$$" item _had_ng2=0 _had_dg2=0
+                    mv -- "$inner" "$unwrap_tmp" || return 1
                     shopt -q nullglob && _had_ng2=1
                     shopt -q dotglob && _had_dg2=1
                     shopt -s nullglob dotglob
-                    for item in "$inner"/*; do
+                    for item in "$unwrap_tmp"/*; do
                         local ibase="${item##*/}"
                         [[ "$ibase" == "." || "$ibase" == ".." ]] && continue
                         mv -- "$item" "$step_dest/"
                     done
                     (( _had_ng2 == 1 )) || shopt -u nullglob
                     (( _had_dg2 == 1 )) || shopt -u dotglob
-                    rmdir -- "$inner" 2>/dev/null || true
+                    rmdir -- "$unwrap_tmp" 2>/dev/null || true
                 fi
             fi
 
@@ -2815,6 +3003,10 @@ _zb_ftp_download_restore_stage_impl() {
             zb_err "Downloaded backup '$aname' does not contain a valid Zimbra backup snapshot (missing manifest and accounts/active_accounts.txt)."
             return 1
         fi
+        if (( count > 1 )) && [[ ! -f "$step_dest/manifest" ]]; then
+            zb_err "Multi-step incremental archive '$aname' is missing its 'manifest' file; cannot safely chain restore steps."
+            return 1
+        fi
 
         last_step_dir="$step_rel"
         i=$((i + 1))
@@ -2824,6 +3016,7 @@ _zb_ftp_download_restore_stage_impl() {
     final_stage="$(zb_unique_path "$final_stage")"
     mv -- "$_zb_dl_pending_stage" "$final_stage" || return 1
     _zb_dl_pending_stage=""
+    ZB_FTP_ACTIVE_PENDING_STAGE=""
 
     ZB_FTP_STAGE_RUN_DIR="$final_stage"
     ZB_FTP_STAGE_TARGET_SNAP="${final_stage}/${last_step_dir}"
@@ -2833,6 +3026,7 @@ _zb_ftp_download_restore_stage_impl() {
 zb_ftp_download_restore_stage() {
     ZB_FTP_STAGE_RUN_DIR=""
     ZB_FTP_STAGE_TARGET_SNAP=""
+    ZB_FTP_ACTIVE_PENDING_STAGE=""
 
     local _zb_dl_pending_stage="" _zb_dl_tmp_arch="" rc=0
     _zb_ftp_download_restore_stage_impl "$@" || rc=$?
@@ -2840,6 +3034,7 @@ zb_ftp_download_restore_stage() {
     if (( rc != 0 )) && [[ -n "${_zb_dl_pending_stage:-}" && -d "$_zb_dl_pending_stage" && ! -L "$_zb_dl_pending_stage" ]]; then
         rm -rf -- "$_zb_dl_pending_stage" 2>/dev/null || true
     fi
+    ZB_FTP_ACTIVE_PENDING_STAGE=""
     _zb_ftp_cleanup_ctx
     return "$rc"
 }

@@ -11,7 +11,7 @@
         LOCK="/var/lib/zimbra-backup/operation.lock"
         LOGDIR="/var/lib/zimbra-backup/logs"
         if [ -d "$LOGDIR" ] && [ ! -L "$LOGDIR" ]; then
-            if [ ! -f "$LOCK" ] || ( exec 9>"$LOCK" && flock -n 9 ) 2>/dev/null; then
+            if [ ! -e "$LOCK" ] || { [ -f "$LOCK" ] && [ ! -L "$LOCK" ] && [ ! -p "$LOCK" ] && ( exec 9<"$LOCK" && flock -n 9 ) 2>/dev/null; }; then
                 find "$LOGDIR" -maxdepth 1 -type f \( -name '*.log' -o -name '*.log.*' -o -name '*.gz' \) -mtime +90 -delete 2>/dev/null || true
             fi
         fi

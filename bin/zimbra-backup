@@ -65,16 +65,20 @@ USAGE:
                         [--email-enabled yes --email-to <addr[,addr2,...]> --email-level all|failure]
                         [--ftp-enabled yes|no] [--ftp-protocol ftp|sftp] [--ftp-host <host>]
                         [--ftp-port 21|22] [--ftp-user <user>] [--ftp-password <pass>]
-                        [--ftp-dir <remote_path>] [--ftp-ssl yes|no]
+                        [--ftp-dir <remote_path>] [--ftp-ssl yes|no] [--ftp-verify-ssl yes|no]
 
   2. Manage Multi-Job Backups & Automatic Crontab:
      zimbra-backup job list
      zimbra-backup job show <job_id>
      zimbra-backup job add <job_id> --type full|incremental|forever_incremental|synthetic_full
-         [--target-dir /home/backup] [--scope all|domains|accounts] [--scope-values d1.com,d2.com]
+         [--name <desc>] [--enabled yes|no] [--target-dir /home/backup] [--require-mount inherit|yes|no]
+         [--scope all|domains|accounts] [--scope-values d1.com,d2.com]
          [--schedule daily|weekly|monthly|custom|off] [--hour 2 --minute 0] [--dow 0] [--dom 1,15 --month *]
          [--cron-expr "0 2 * * *"] [--full-cycle max_incr|weekly|monthly --full-cycle-value 6]
          [--keep 7] [--prune-timing after|before] [--parallel 2]
+         [--ftp-upload yes|no] [--ftp-protocol ftp|sftp] [--ftp-host <host>] [--ftp-port 21|22]
+         [--ftp-user <user>] [--ftp-password <pass>] [--ftp-dir <remote_path>]
+         [--ftp-ssl yes|no] [--ftp-verify-ssl yes|no] [--ftp-keep 7]
      zimbra-backup job edit <job_id> [options to update...]
      zimbra-backup job enable <job_id> | disable <job_id>
      zimbra-backup job delete <job_id> [--yes]
@@ -99,7 +103,7 @@ USAGE:
   5. Status, Health Check & Logs:
      zimbra-backup status
      zimbra-backup doctor
-     zimbra-backup logs [list | latest [lines]]
+     zimbra-backup logs [list | latest [lines] | <filename> [lines]]
 
   6. Notifications & Tests:
      zimbra-backup notify test-email

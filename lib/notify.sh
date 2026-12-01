@@ -2,24 +2,20 @@
 # Notification helpers: Telegram Bot API and optional Email alerts with hostname context.
 # Compatible with Bash 4.2+.
 
-zb_send_telegram() (
+zb_send_telegram() {
     [[ "${TELEGRAM_ENABLED:-no}" == "yes" && -n "${TELEGRAM_TOKEN:-}" && -n "${TELEGRAM_CHAT_ID:-}" ]] || return 0
     local text="$1"
-    zb_ensure_state_dirs || return 1
+    ZB_LAST_TELEGRAM_ERR=""
+    zb_ensure_state_dirs || { ZB_LAST_TELEGRAM_ERR="Cannot initialize state directory"; return 1; }
 
     local cfg="" msg_tmp=""
-    _zb_tg_cleanup() {
-        rm -f -- "${cfg:-}" "${msg_tmp:-}" 2>/dev/null || true
-    }
-    trap _zb_tg_cleanup EXIT INT TERM HUP
-
-    cfg="$(mktemp "$ZB_RUN_DIR/.tg_curl.XXXXXX")" || return 1
-    msg_tmp="$(mktemp "$ZB_RUN_DIR/.tg_msg.XXXXXX")" || return 1
+    cfg="$(mktemp "$ZB_RUN_DIR/.tg_curl.XXXXXX")" || { ZB_LAST_TELEGRAM_ERR="Cannot create temp curl config"; return 1; }
+    msg_tmp="$(mktemp "$ZB_RUN_DIR/.tg_msg.XXXXXX")" || { rm -f -- "$cfg" 2>/dev/null || true; ZB_LAST_TELEGRAM_ERR="Cannot create temp message file"; return 1; }
     chmod 600 "$cfg" "$msg_tmp"
 
     # Truncate cleanly under Telegram's 4096-character limit so large failure alerts are never rejected
     if (( ${#text} > 3950 )); then
-        text="${text:0:3900}"$'\n... [truncated - see server log for full details]'
+        text="${text:0:3900}${ZB_NL}... [truncated - see server log for full details]"
     fi
     printf '%s' "$text" > "$msg_tmp"
 
@@ -32,11 +28,16 @@ zb_send_telegram() (
     fi
 
     local rc=0 tg_resp=""
-    tg_resp="$(curl "${args[@]}" 2>&1)" || rc=$?
+    tg_resp="$(
+        trap 'rm -f -- "${cfg:-}" "${msg_tmp:-}" 2>/dev/null || true' EXIT INT TERM HUP
+        curl "${args[@]}" 2>&1
+    )" || rc=$?
+    rm -f -- "$cfg" "$msg_tmp" 2>/dev/null || true
     tg_resp="${tg_resp//"$TELEGRAM_TOKEN"/<REDACTED>}"
 
     if (( rc != 0 )); then
         local err_msg="Network/curl error (code $rc): ${tg_resp:-connection failed}"
+        ZB_LAST_TELEGRAM_ERR="$err_msg"
         zb_log "WARNING: Failed to send Telegram alert: $err_msg"
         return 1
     elif ! [[ "$tg_resp" =~ \"ok\"[[:space:]]*:[[:space:]]*true ]]; then
@@ -46,11 +47,12 @@ zb_send_telegram() (
         else
             desc="$tg_resp"
         fi
+        ZB_LAST_TELEGRAM_ERR="Telegram API error: $desc"
         zb_log "WARNING: Failed to send Telegram alert: Telegram API error: $desc"
         return 1
     fi
     return 0
-)
+}
 
 zb_send_email_alert() {
     [[ "${EMAIL_ALERT_ENABLED:-no}" == "yes" && -n "${EMAIL_ALERT_TO:-}" ]] || return 0
@@ -87,15 +89,15 @@ zb_send_email_alert() {
     local norm_to
     norm_to="$(zb_normalize_email_list "$EMAIL_ALERT_TO")"
     [[ -n "$norm_to" ]] || norm_to="$EMAIL_ALERT_TO"
-    # Prevent SMTP header injection by stripping CR/LF from header fields
-    subject="${subject//$'\r'/}"
-    subject="${subject//$'\n'/ }"
-    norm_to="${norm_to//$'\r'/}"
-    norm_to="${norm_to//$'\n'/}"
-    mail_from_domain="${mail_from_domain//$'\r'/}"
-    mail_from_domain="${mail_from_domain//$'\n'/}"
+    # Prevent SMTP header injection by stripping CR/LF from header fields (Bash 4.2 safe)
+    subject="${subject//$ZB_CR/}"
+    subject="${subject//$ZB_NL/ }"
+    norm_to="${norm_to//$ZB_CR/}"
+    norm_to="${norm_to//$ZB_NL/}"
+    mail_from_domain="${mail_from_domain//$ZB_CR/}"
+    mail_from_domain="${mail_from_domain//$ZB_NL/}"
     if (( ${#body} > 65536 )); then
-        body="${body:0:65000}"$'\n... [truncated - see server log for full details]'
+        body="${body:0:65000}${ZB_NL}... [truncated - see server log for full details]"
     fi
     local sm_err="" sm_rc=0
     sm_err="$({
@@ -178,7 +180,7 @@ for Zimbra Backup are configured and functioning properly.
     fi
 }
 
-zb_test_ftp() {
+zb_test_ftp() (
     local target_job="${1:-}"
     if [[ -n "$target_job" ]]; then
         if ! zb_job_load "$target_job"; then
@@ -197,7 +199,16 @@ zb_test_ftp() {
     fi
     zb_info "Testing remote $proto connection to $FTP_HOST:$port (user: $FTP_USER)..."
 
-    local cfg
+    local cfg=""
+    _zb_test_ftp_cleanup() {
+        local rc=$?
+        rm -f -- "${cfg:-}" 2>/dev/null || true
+        return "$rc"
+    }
+    trap _zb_test_ftp_cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+
     zb_ensure_state_dirs || return 1
     cfg="$(mktemp "$ZB_RUN_DIR/.ftp_test.XXXXXX")" || return 1
     chmod 600 "$cfg"
@@ -207,34 +218,38 @@ zb_test_ftp() {
     local remote_path="${FTP_REMOTE_DIR:-/}"
     [[ "$remote_path" == /* ]] || remote_path="/$remote_path"
     [[ "$remote_path" == */ ]] || remote_path="$remote_path/"
+    local encoded_remote_path
+    encoded_remote_path="$(zb_url_encode_path "$remote_path")"
 
     local -a curl_args=(
-        --fail --silent --show-error
+        --fail --silent --show-error --globoff
         --connect-timeout 10 --max-time 30
         -K "$cfg"
     )
 
     local target_url=""
     if [[ "$proto" == "sftp" ]]; then
-        target_url="sftp://${FTP_HOST}:${port}${remote_path}"
-        curl_args+=(--insecure)
+        target_url="sftp://${FTP_HOST}:${port}${encoded_remote_path}"
+        if [[ "${FTP_VERIFY_SSL:-no}" != "yes" ]]; then
+            curl_args+=(--insecure)
+        fi
     else
-        target_url="ftp://${FTP_HOST}:${port}${remote_path}"
+        target_url="ftp://${FTP_HOST}:${port}${encoded_remote_path}"
         if [[ "${FTP_SSL:-no}" == "yes" ]]; then
-            curl_args+=(--ssl-reqd --insecure)
+            curl_args+=(--ssl-reqd)
+            if [[ "${FTP_VERIFY_SSL:-no}" != "yes" ]]; then
+                curl_args+=(--insecure)
+            fi
         fi
     fi
 
+    # Single curl call capturing stderr without discarding $cfg beforehand
     local curl_out="" curl_rc=0
-    (
-        trap 'rm -f -- "${cfg:-}" 2>/dev/null || true' EXIT INT TERM HUP
-        curl "${curl_args[@]}" "$target_url"
-    ) > /dev/null 2>&1 || curl_rc=$?
-    if (( curl_rc != 0 )); then
-        curl_out="$(curl "${curl_args[@]}" "$target_url" 2>&1 || true)"
-        rm -f -- "$cfg"
-    else
-        rm -f -- "$cfg"
+    curl_out="$(curl "${curl_args[@]}" "$target_url" 2>&1 >/dev/null)" || curl_rc=$?
+    rm -f -- "$cfg" 2>/dev/null || true
+    cfg=""
+    if [[ -n "${FTP_PASSWORD:-}" ]]; then
+        curl_out="${curl_out//"$FTP_PASSWORD"/<REDACTED>}"
     fi
 
     if (( curl_rc == 0 )); then
@@ -244,7 +259,7 @@ zb_test_ftp() {
         zb_err "Connection test FAILED to $proto://$FTP_HOST:$port (curl exit code=$curl_rc): $curl_out"
         return 1
     fi
-}
+)
 
 zb_notify() {
     local status_tag="$1"

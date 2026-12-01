@@ -342,20 +342,46 @@ _zb_zmprov_batch_chunk() {
     # Per-command fallback if one item in the chunk failed/conflicted
     local b_line="" fail_cnt=0
     local -a b_args=()
+    local item_err="" item_rc=0
+    item_err="$(mktemp "$ZB_RUN_DIR/.zmp_berr.XXXXXX" 2>/dev/null || printf '')"
     while IFS= read -r b_line || [[ -n "$b_line" ]]; do
         b_line="$(zb_trim "$b_line")"
         [[ -n "$b_line" && "$b_line" != '#'* ]] || continue
         read -r -a b_args <<< "$b_line"
         if (( ${#b_args[@]} > 0 )); then
-            if ! zb_zmprov_write "${b_args[@]}"; then
+            item_rc=0
+            if [[ -n "$item_err" ]]; then
+                : > "$item_err"
+                if (( ZB_ZMPROV_USE_LDAP == 1 )); then
+                    zmprov -l "${b_args[@]}" </dev/null >/dev/null 2>"$item_err" || item_rc=$?
+                else
+                    zmprov "${b_args[@]}" </dev/null >/dev/null 2>"$item_err" || item_rc=$?
+                fi
+                if (( item_rc != 0 )); then
+                    case "${b_args[0]}" in
+                        ca|cd|cdl|aaa|adla|adlm)
+                            if grep -qE 'ALREADY_EXISTS|ACCOUNT_EXISTS|DOMAIN_EXISTS|DISTRIBUTION_LIST_EXISTS' "$item_err" 2>/dev/null; then
+                                item_rc=0
+                            fi
+                            ;;
+                    esac
+                fi
+            else
+                zb_zmprov_write "${b_args[@]}" || item_rc=$?
+            fi
+            if (( item_rc != 0 )); then
                 fail_cnt=$((fail_cnt + 1))
                 if (( fail_cnt <= 5 )); then
-                    local safe_cmd="${b_args[0]} ${b_args[1]:-} ${b_args[2]:-}"
+                    local safe_cmd="${b_args[0]} ${b_args[1]:-}"
+                    if [[ "${b_args[0]}" != "ca" && "${b_args[2]:-}" != "userPassword" ]]; then
+                        safe_cmd="${safe_cmd} ${b_args[2]:-}"
+                    fi
                     zb_warn "zmprov batch item failed (${safe_cmd})"
                 fi
             fi
         fi
     done < "$chunk_file"
+    [[ -n "$item_err" ]] && rm -f -- "$item_err"
     (( fail_cnt == 0 ))
 }
 
@@ -533,19 +559,22 @@ zb_create_mailbox_subfolder_soap() {
                 {
                     printf 'insecure\n'
                     printf 'silent\n'
-                    printf 'header = "Host: %s"\n' "$srv_host"
+                    printf 'header = "Host: %s"\n' "$(zb_curl_escape "$srv_host")"
                     printf 'header = "Content-Type: text/xml; charset=utf-8"\n'
                     printf 'header = "SOAPAction: \"\""\n'
-                    printf 'data-binary = "@%s"\n' "$greq"
+                    printf 'data-binary = "@%s"\n' "$(zb_curl_escape "$greq")"
                 } > "$gcfg"
                 gresp="$(curl -K "$gcfg" --connect-timeout 5 --max-time 15 "${rest_scheme}://127.0.0.1:${port}/service/soap" 2>/dev/null || true)"
+                if [[ -z "$gresp" && -n "$srv_host" && "$srv_host" != "127.0.0.1" && "$srv_host" != "localhost" ]]; then
+                    gresp="$(curl -K "$gcfg" --connect-timeout 5 --max-time 15 "${rest_scheme}://${srv_host}:${port}/service/soap" 2>/dev/null || true)"
+                fi
                 rm -f -- "$gcfg" "$greq"
                 local resolved_id=""
-                resolved_id="$(awk -v tgt="$seg" '
+                resolved_id="$(awk -v tgt="$seg" -v pid="$parent_id" '
                     BEGIN { RS="<folder "; FS=">" }
                     {
                         blk = $1
-                        if (index(blk, "name=\"" tgt "\"") > 0 && match(blk, /(^|[ \t])id="[^"]+"/)) {
+                        if (index(blk, "name=\"" tgt "\"") > 0 && index(blk, "l=\"" pid "\"") > 0 && match(blk, /(^|[ \t])id="[^"]+"/)) {
                             s = substr(blk, RSTART, RLENGTH)
                             sub(/^[ \t]*id="/, "", s)
                             sub(/"$/, "", s)
@@ -556,9 +585,12 @@ zb_create_mailbox_subfolder_soap() {
                 ' <<< "$gresp" || true)"
                 if [[ -n "$resolved_id" ]]; then
                     parent_id="$resolved_id"
+                else
+                    return 1
                 fi
             else
                 rm -f -- "$gcfg" "$greq"
+                return 1
             fi
         fi
     done
@@ -642,8 +674,8 @@ zb_fetch_raw_admin_token() {
         lc_user="$(zb_trim "$lc_user")"
         [[ -n "$lc_user" ]] || lc_user="zimbra"
         lc_pass="$(zmlocalconfig -s -m nokey zimbra_ldap_password 2>/dev/null || printf '')"
-        lc_pass="${lc_pass//$'\r'/}"
-        lc_pass="${lc_pass//$'\n'/}"
+        lc_pass="${lc_pass//$ZB_CR/}"
+        lc_pass="${lc_pass//$ZB_NL/}"
 
         if [[ -n "$lc_pass" ]]; then
             admin_port="$(zb_detect_admin_port)"
@@ -826,8 +858,8 @@ zb_ensure_auth_cfg() {
 
     local token="" srv_host="" new_cfg=""
     if ! token="$(zb_fetch_raw_admin_token)"; then
-        # If an existing auth cfg file is still present during a long parallel run, keep it and back off 5m
-        if [[ -n "${ZB_AUTH_CFG_FILE:-}" && -f "$ZB_AUTH_CFG_FILE" ]]; then
+        # If an existing auth cfg file is still present during a long parallel run (non-forced), keep it and back off 5m
+        if [[ "$force" != "1" && -n "${ZB_AUTH_CFG_FILE:-}" && -f "$ZB_AUTH_CFG_FILE" ]]; then
             ZB_AUTH_TOKEN_TIME=$((now - 3300))
             return 0
         fi
@@ -841,8 +873,8 @@ zb_ensure_auth_cfg() {
     {
         printf 'insecure\n'
         printf 'silent\n'
-        printf 'header = "Host: %s"\n' "$srv_host"
-        printf 'header = "Cookie: ZM_ADMIN_AUTH_TOKEN=%s; ZM_AUTH_TOKEN=%s"\n' "$token" "$token"
+        printf 'header = "Host: %s"\n' "$(zb_curl_escape "$srv_host")"
+        printf 'header = "Cookie: ZM_ADMIN_AUTH_TOKEN=%s; ZM_AUTH_TOKEN=%s"\n' "$(zb_curl_escape "$token")" "$(zb_curl_escape "$token")"
     } > "$new_cfg"
     # Note: previous $ZB_AUTH_CFG_FILE is intentionally retained until job exit cleanup
     # (`zb_cleanup_run_dir_temps`) so active parallel workers reading it never hit ENOENT.
@@ -857,10 +889,16 @@ zb_ensure_auth_cfg() {
 zb_ldif_unfold() {
     local ldif_file="$1"
     awk '
+        function is_multiline_attr(a) {
+            return (a ~ /^(zimbraMailSieveScript|zimbraMailOutgoingSieveScript|zimbraPrefOutOfOfficeReply|zimbraNotes|zimbraPrefMailSignature|zimbraPrefMailSignatureHTML)$/)
+        }
+        function is_known_ldap_hdr(line) {
+            return (line ~ /^(zimbra[A-Za-z0-9-]+|cn|sn|uid|mail|givenName|displayName|initials|company|title|description|telephoneNumber|mobile|street|postalCode|l|st|co|objectClass|userPassword|createTimestamp|modifyTimestamp|entryUUID|dn|o|ou|c|gn|facsimileTelephoneNumber|homePhone|pager|postalAddress|roomNumber|seeAlso|labeledURI)::?([ \t]|$)/)
+        }
         function flush_line(   idx, rest, attr, mode) {
-            if (buf == "" || substr(buf, 1, 1) == "#") { buf = ""; cur_attr = ""; return }
+            if (buf == "" || substr(buf, 1, 1) == "#") { buf = ""; cur_attr = ""; is_b64 = 0; has_nl = 0; return }
             idx = index(buf, ":")
-            if (idx <= 1) { buf = ""; cur_attr = ""; return }
+            if (idx <= 1) { buf = ""; cur_attr = ""; is_b64 = 0; has_nl = 0; return }
             attr = substr(buf, 1, idx - 1)
             rest = substr(buf, idx + 1)
             if (substr(rest, 1, 1) == ":") {
@@ -875,20 +913,40 @@ zb_ldif_unfold() {
             print attr "\t" mode "\t" rest
             buf = ""
             cur_attr = ""
+            is_b64 = 0
             has_nl = 0
         }
-        BEGIN { cur_attr = ""; has_nl = 0 }
+        BEGIN { cur_attr = ""; is_b64 = 0; has_nl = 0; in_members = 0 }
         {
             sub(/\r$/, "")
+            if (in_members == 1) next
+            if ($0 == "members") {
+                flush_line()
+                in_members = 1
+                next
+            }
             if (substr($0, 1, 1) == " ") {
-                if (buf != "") buf = buf substr($0, 2)
+                if (buf != "") {
+                    if (is_b64 == 0 && is_multiline_attr(cur_attr)) {
+                        buf = buf "__ZB_NL__" $0
+                        has_nl = 1
+                    } else {
+                        buf = buf substr($0, 2)
+                    }
+                }
                 next
             }
             if ($0 ~ /^[A-Za-z][A-Za-z0-9;-]*::?([ \t]|$)/) {
+                if (buf != "" && is_b64 == 0 && is_multiline_attr(cur_attr) && !is_known_ldap_hdr($0)) {
+                    buf = buf "__ZB_NL__" $0
+                    has_nl = 1
+                    next
+                }
                 flush_line()
                 buf = $0
                 idx0 = index(buf, ":")
                 cur_attr = (idx0 > 1 ? substr(buf, 1, idx0 - 1) : "")
+                is_b64 = (idx0 > 1 && substr(buf, idx0 + 1, 1) == ":" ? 1 : 0)
                 has_nl = 0
                 next
             }
@@ -898,7 +956,7 @@ zb_ldif_unfold() {
             }
             if ($0 == "" || substr($0, 1, 1) == "#") {
                 # Real `zmprov -l ga` prints Sieve filters/notes unindented with # comments and blank lines
-                if (cur_attr ~ /^(zimbraMailSieveScript|zimbraMailOutgoingSieveScript|zimbraPrefOutOfOfficeReply|zimbraNotes|zimbraPrefMailSignature|zimbraPrefMailSignatureHTML)$/) {
+                if (is_b64 == 0 && is_multiline_attr(cur_attr)) {
                     buf = buf "__ZB_NL__" $0
                     has_nl = 1
                     next
@@ -922,7 +980,7 @@ zb_decode_field_to_stdout() {
     if [[ "$mode" == "b64" ]]; then
         printf '%s' "$payload" | base64 -d 2>/dev/null || printf '%s' "$payload" | base64 --decode 2>/dev/null
     elif [[ "$mode" == "nl" ]]; then
-        printf '%s' "${payload//__ZB_NL__/$'\n'}"
+        printf '%s' "${payload//__ZB_NL__/$ZB_NL}"
     else
         printf '%s' "$payload"
     fi
@@ -958,8 +1016,10 @@ zb_extract_account_artifacts() {
         [[ -n "$attr" ]] || continue
         case "$attr" in
             userPassword)
-                zb_decode_field_to_stdout "$mode" "$payload" > "$out_root/passwords/$email.shadow"
-                printf '\n' >> "$out_root/passwords/$email.shadow"
+                decoded="$(zb_decode_field_to_stdout "$mode" "$payload")"
+                if [[ -n "$decoded" ]]; then
+                    printf '%s\n' "$decoded" > "$out_root/passwords/$email.shadow"
+                fi
                 ;;
             zimbraMailAlias)
                 decoded="$(zb_decode_field_to_stdout "$mode" "$payload")"
@@ -975,7 +1035,7 @@ zb_extract_account_artifacts() {
                 if [[ "$mode" == "b64" ]]; then
                     b64_line="${payload//[[:space:]]/}"
                 elif [[ "$mode" == "nl" ]]; then
-                    b64_line="$(printf '%s' "${payload//__ZB_NL__/$'\n'}" | zb_encode_b64_single_line)"
+                    b64_line="$(printf '%s' "${payload//__ZB_NL__/$ZB_NL}" | zb_encode_b64_single_line)"
                 else
                     b64_line="$(printf '%s' "$payload" | zb_encode_b64_single_line)"
                 fi
@@ -1036,7 +1096,7 @@ zb_extract_dl_artifacts() {
                 if [[ "$mode" == "b64" ]]; then
                     b64_line="${payload//[[:space:]]/}"
                 elif [[ "$mode" == "nl" ]]; then
-                    b64_line="$(printf '%s' "${payload//__ZB_NL__/$'\n'}" | zb_encode_b64_single_line)"
+                    b64_line="$(printf '%s' "${payload//__ZB_NL__/$ZB_NL}" | zb_encode_b64_single_line)"
                 else
                     b64_line="$(printf '%s' "$payload" | zb_encode_b64_single_line)"
                 fi
@@ -1092,9 +1152,10 @@ zb_parse_gsig_raw_file() {
             }
             buf = ""
             cur_attr = ""
+            is_b64 = 0
             has_nl = 0
         }
-        BEGIN { block_id = 0; cur_attr = ""; has_nl = 0 }
+        BEGIN { block_id = 0; cur_attr = ""; is_b64 = 0; has_nl = 0 }
         {
             sub(/\r$/, "")
             if ($0 ~ /^# name /) {
@@ -1103,7 +1164,14 @@ zb_parse_gsig_raw_file() {
                 next
             }
             if (substr($0, 1, 1) == " ") {
-                if (buf != "") buf = buf substr($0, 2)
+                if (buf != "") {
+                    if (is_b64 == 0 && cur_attr ~ /^(zimbraPrefMailSignatureHTML|zimbraPrefMailSignature)$/) {
+                        buf = buf "__ZB_NL__" $0
+                        has_nl = 1
+                    } else {
+                        buf = buf substr($0, 2)
+                    }
+                }
                 next
             }
             if ($0 ~ /^(zimbraSignatureName|zimbraSignatureId|zimbraPrefMailSignatureHTML|zimbraPrefMailSignature|objectClass|cn)::?([ \t]|$)/) {
@@ -1111,11 +1179,12 @@ zb_parse_gsig_raw_file() {
                 buf = $0
                 idx0 = index(buf, ":")
                 cur_attr = (idx0 > 1 ? substr(buf, 1, idx0 - 1) : "")
+                is_b64 = (idx0 > 1 && substr(buf, idx0 + 1, 1) == ":" ? 1 : 0)
                 has_nl = 0
                 next
             }
             if ($0 == "" || substr($0, 1, 1) == "#") {
-                if (cur_attr ~ /^(zimbraPrefMailSignatureHTML|zimbraPrefMailSignature)$/) {
+                if (is_b64 == 0 && cur_attr ~ /^(zimbraPrefMailSignatureHTML|zimbraPrefMailSignature)$/) {
                     buf = buf "__ZB_NL__" $0
                     has_nl = 1
                     next
@@ -1165,7 +1234,7 @@ zb_parse_gsig_raw_file() {
                 if [[ "$mode" == "b64" ]]; then
                     val_b64="${payload//[[:space:]]/}"
                 elif [[ "$mode" == "nl" ]]; then
-                    val_b64="$(printf '%s' "${payload//__ZB_NL__/$'\n'}" | zb_encode_b64_single_line)"
+                    val_b64="$(printf '%s' "${payload//__ZB_NL__/$ZB_NL}" | zb_encode_b64_single_line)"
                 else
                     val_b64="$(printf '%s' "$payload" | zb_encode_b64_single_line)"
                 fi
@@ -1175,7 +1244,7 @@ zb_parse_gsig_raw_file() {
                 if [[ "$mode" == "b64" ]]; then
                     val_b64="${payload//[[:space:]]/}"
                 elif [[ "$mode" == "nl" ]]; then
-                    val_b64="$(printf '%s' "${payload//__ZB_NL__/$'\n'}" | zb_encode_b64_single_line)"
+                    val_b64="$(printf '%s' "${payload//__ZB_NL__/$ZB_NL}" | zb_encode_b64_single_line)"
                 else
                     val_b64="$(printf '%s' "$payload" | zb_encode_b64_single_line)"
                 fi
@@ -1230,7 +1299,8 @@ zb_export_signatures_batch() {
 
     local split_ok=0
     if [[ -s "$batch_out" ]]; then
-        awk -v acc_file="$acc_list_file" -v raw_dir="$raw_dir" '
+        local seen_markers=0
+        seen_markers="$(awk -v acc_file="$acc_list_file" -v raw_dir="$raw_dir" '
             BEGIN {
                 while ((getline a < acc_file) > 0) {
                     sub(/\r$/, "", a)
@@ -1241,6 +1311,7 @@ zb_export_signatures_batch() {
                 in_marker = 0
                 pend_hdr = ""
                 pend_who = ""
+                markers = 0
             }
             {
                 line = $0
@@ -1249,14 +1320,15 @@ zb_export_signatures_batch() {
                 if (line ~ /^(ga|gsig)[ \t]+/) next
                 if (pend_hdr != "") {
                     if (line == "") next
-                    if (line !~ /^(zimbraSignatureId|zimbraSignatureName):/) {
+                    if (line ~ /^mail:/) {
                         if (cur_out != "") close(cur_out)
                         cur_out = raw_dir "/" pend_who ".raw"
                         in_marker = 1
+                        markers++
                         pend_hdr = ""
                         pend_who = ""
                     } else {
-                        if (cur_out != "") print pend_hdr > cur_out
+                        if (cur_out != "") print pend_hdr >> cur_out
                         pend_hdr = ""
                         pend_who = ""
                         in_marker = 0
@@ -1275,24 +1347,29 @@ zb_export_signatures_batch() {
                     if (line ~ /^mail:/ || line == "") next
                     in_marker = 0
                 }
-                if (cur_out != "") print line > cur_out
+                if (cur_out != "") print line >> cur_out
             }
             END {
-                if (pend_hdr != "" && cur_out != "") print pend_hdr > cur_out
+                if (pend_hdr != "" && cur_out != "") print pend_hdr >> cur_out
                 if (cur_out != "") close(cur_out)
+                print markers
             }
-        ' "$batch_out"
+        ' "$batch_out")" || seen_markers=0
 
-        shopt -s nullglob
-        local -a raw_files=("$raw_dir"/*.raw)
-        shopt -u nullglob
-        if (( ${#raw_files[@]} > 0 )); then
-            local rf em
-            for rf in "${raw_files[@]}"; do
-                em="${rf##*/}"
-                em="${em%.raw}"
-                [[ -s "$rf" ]] && zb_parse_gsig_raw_file "$rf" "$sig_out_dir/${em}.sigs" || true
-            done
+        if [[ "$seen_markers" =~ ^[0-9]+$ ]] && (( 10#$seen_markers > 0 )); then
+            local had_nullglob=0
+            shopt -q nullglob && had_nullglob=1
+            shopt -s nullglob
+            local -a raw_files=("$raw_dir"/*.raw)
+            (( had_nullglob == 1 )) || shopt -u nullglob
+            if (( ${#raw_files[@]} > 0 )); then
+                local rf em
+                for rf in "${raw_files[@]}"; do
+                    em="${rf##*/}"
+                    em="${em%.raw}"
+                    [[ -s "$rf" ]] && zb_parse_gsig_raw_file "$rf" "$sig_out_dir/${em}.sigs" || true
+                done
+            fi
             split_ok=1
         fi
     fi
@@ -1413,8 +1490,8 @@ zb_export_mailbox_archive() {
                 {
                     printf 'insecure\n'
                     printf 'silent\n'
-                    printf 'header = "Host: %s"\n' "$eff_host"
-                    printf 'header = "Cookie: ZM_AUTH_TOKEN=%s; ZM_ADMIN_AUTH_TOKEN=%s"\n' "$user_tok" "$admin_tok"
+                    printf 'header = "Host: %s"\n' "$(zb_curl_escape "$eff_host")"
+                    printf 'header = "Cookie: ZM_AUTH_TOKEN=%s; ZM_ADMIN_AUTH_TOKEN=%s"\n' "$(zb_curl_escape "$user_tok")" "$(zb_curl_escape "$admin_tok")"
                 } > "$uauth_cfg"
                 cur_auth_cfg="$uauth_cfg"
             fi
@@ -1476,15 +1553,15 @@ zb_export_mailbox_archive() {
                             {
                                 printf 'insecure\n'
                                 printf 'silent\n'
-                                printf 'header = "Host: %s"\n' "$eff_host"
-                                printf 'header = "Cookie: ZM_AUTH_TOKEN=%s; ZM_ADMIN_AUTH_TOKEN=%s"\n' "$fresh_user_tok" "$fresh_tok"
+                                printf 'header = "Host: %s"\n' "$(zb_curl_escape "$eff_host")"
+                                printf 'header = "Cookie: ZM_AUTH_TOKEN=%s; ZM_ADMIN_AUTH_TOKEN=%s"\n' "$(zb_curl_escape "$fresh_user_tok")" "$(zb_curl_escape "$fresh_tok")"
                             } > "$priv_auth_cfg"
                         else
                             {
                                 printf 'insecure\n'
                                 printf 'silent\n'
-                                printf 'header = "Host: %s"\n' "$eff_host"
-                                printf 'header = "Cookie: ZM_ADMIN_AUTH_TOKEN=%s; ZM_AUTH_TOKEN=%s"\n' "$fresh_tok" "$fresh_tok"
+                                printf 'header = "Host: %s"\n' "$(zb_curl_escape "$eff_host")"
+                                printf 'header = "Cookie: ZM_ADMIN_AUTH_TOKEN=%s; ZM_AUTH_TOKEN=%s"\n' "$(zb_curl_escape "$fresh_tok")" "$(zb_curl_escape "$fresh_tok")"
                             } > "$priv_auth_cfg"
                         fi
                         cur_auth_cfg="$priv_auth_cfg"
@@ -1601,7 +1678,7 @@ zb_export_mailbox_archive() {
         rm -f -- "$zmm_err_log"
 
         attempt=$((attempt + 1))
-        sleep 2
+        (( attempt <= 3 )) && sleep 2
     done
 
     [[ -n "$uauth_cfg" ]] && rm -f -- "$uauth_cfg"
@@ -1652,20 +1729,9 @@ zb_import_mailbox_archive() {
     local srv_host="" acct_host="" eff_host=""
     srv_host="${ZB_SERVER_HOST:-}"
     [[ -n "$srv_host" ]] || srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
-    # Zero-JVM lookup of zimbraMailHost from snapshot LDIF when available;
-    # live zmprov query runs ONLY lazily if 127.0.0.1 returns a redirect/unreachable error.
-    if [[ -n "$acct_ldif" && -f "$acct_ldif" ]]; then
-        acct_host="$(awk '/^zimbraMailHost:/ { print $2; exit }' "$acct_ldif" 2>/dev/null | tr -d '\r' || true)"
-    elif [[ "$tgz_file" == */mailboxes/*.tgz ]]; then
-        local tgz_ldif="${tgz_file%/mailboxes/*}/accounts/${dest_email}.ldif"
-        if [[ -f "$tgz_ldif" ]]; then
-            acct_host="$(awk '/^zimbraMailHost:/ { print $2; exit }' "$tgz_ldif" 2>/dev/null | tr -d '\r' || true)"
-        fi
-    fi
+    # Security / DR invariant: NEVER read zimbraMailHost from backup snapshot LDIF during restore.
+    # Restoring onto a new DR/migration server must target THIS server (or live destination LDAP on multi-store).
     eff_host="$srv_host"
-    if [[ -n "$acct_host" && "$acct_host" != "127.0.0.1" && "$acct_host" != "localhost" ]]; then
-        eff_host="$acct_host"
-    fi
 
     local admin_tok="" user_tok="" uauth_cfg=""
     if zb_ensure_auth_cfg 0 && [[ -n "${ZB_AUTH_CFG_FILE:-}" && -f "$ZB_AUTH_CFG_FILE" ]]; then
@@ -1700,12 +1766,14 @@ zb_import_mailbox_archive() {
                 else
                     # Fallback to iterative zmmailbox cf per path segment (nested paths fail in single cf call)
                     local -a cf_segs=()
-                    local cf_seg="" cf_prefix="" cf_iter_ok=1
+                    local cf_seg="" cf_prefix="" cf_iter_ok=1 cf_err="" cf_rc=0
                     IFS='/' read -r -a cf_segs <<< "$subfolder_name"
                     for cf_seg in "${cf_segs[@]}"; do
                         [[ -n "$cf_seg" ]] || continue
                         cf_prefix="${cf_prefix}/${cf_seg}"
-                        if ! zb_run_zmmailbox_throttled -z -m "$dest_email" cf "$cf_prefix" </dev/null >/dev/null 2>&1; then
+                        cf_rc=0
+                        cf_err="$(zb_run_zmmailbox_throttled -z -m "$dest_email" cf "$cf_prefix" </dev/null 2>&1)" || cf_rc=$?
+                        if (( cf_rc != 0 )) && [[ "$cf_err" != *"ALREADY_EXISTS"* ]]; then
                             cf_iter_ok=0
                             break
                         fi
@@ -1730,8 +1798,8 @@ zb_import_mailbox_archive() {
             {
                 printf 'insecure\n'
                 printf 'silent\n'
-                printf 'header = "Host: %s"\n' "$eff_host"
-                printf 'header = "Cookie: ZM_AUTH_TOKEN=%s"\n' "$user_tok"
+                printf 'header = "Host: %s"\n' "$(zb_curl_escape "$eff_host")"
+                printf 'header = "Cookie: ZM_AUTH_TOKEN=%s"\n' "$(zb_curl_escape "$user_tok")"
             } > "$uauth_cfg"
             target_url_host="127.0.0.1"
             curl_rc=0
@@ -1743,9 +1811,19 @@ zb_import_mailbox_archive() {
             if [[ "$http_code" == "000" || "$http_code" == "302" || "$http_code" == "307" || "$http_code" == "502" ]]; then
                 if [[ -z "$acct_host" ]]; then
                     acct_host="$(zmprov -l ga "$dest_email" zimbraMailHost </dev/null 2>/dev/null | awk '/^zimbraMailHost:/ { print $2; exit }' | tr -d '\r' || true)"
-                    [[ -n "$acct_host" && "$acct_host" != "127.0.0.1" && "$acct_host" != "localhost" ]] && eff_host="$acct_host"
+                    if [[ "$acct_host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ && "$acct_host" != "127.0.0.1" && "$acct_host" != "localhost" ]]; then
+                        eff_host="$acct_host"
+                        {
+                            printf 'insecure\n'
+                            printf 'silent\n'
+                            printf 'header = "Host: %s"\n' "$(zb_curl_escape "$eff_host")"
+                            printf 'header = "Cookie: ZM_AUTH_TOKEN=%s"\n' "$(zb_curl_escape "$user_tok")"
+                        } > "$uauth_cfg"
+                    else
+                        acct_host=""
+                    fi
                 fi
-                if [[ -n "$eff_host" && "$eff_host" != "127.0.0.1" && "$eff_host" != "localhost" ]]; then
+                if [[ "$eff_host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ && "$eff_host" != "127.0.0.1" && "$eff_host" != "localhost" ]]; then
                     target_url_host="$eff_host"
                     curl_rc=0
                     http_code="$(curl -K "$uauth_cfg" -w '%{http_code}' -o /dev/null \
@@ -1862,7 +1940,9 @@ zb_run_doctor() (
     srv_host="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
     export ZB_SERVER_HOST="$srv_host"
     export ZB_SOAP_SSL_CACHE_ALLOW=1
+    zb_load_zimbra_ports_once || true
     admin_port="$(zb_detect_admin_port)"
+    export ZB_ADMIN_PORT="$admin_port"
     zb_resolve_rest_endpoint
 
     if zb_ensure_auth_cfg 1; then

@@ -159,35 +159,44 @@ zb_tui_edit_backup_mode() {
     zb_msg "  3) forever_incremental - Forever Forward Incremental (1 Full base + merge oldest Incr, saves max disk/time)"
     zb_msg "  4) synthetic_full      - Synthetic Full Backup (1 Full + local synthetic Full, zero Zimbra server load)"
     local t
-    t="$(zb_tui_prompt_default "Select mode (1/2/3/4)" "$cur")" || return 1
-    case "$t" in
-        2|incremental)
-            if [[ "$BACKUP_TYPE" != "incremental" ]]; then
-                BACKUP_TYPE="incremental"
-                [[ "$KEEP_COUNT" == "7" ]] && KEEP_COUNT="2"
-                [[ "$PARALLEL_JOBS" == "2" ]] && PARALLEL_JOBS="4"
-            fi
-            ;;
-        3|forever_incremental|forever-forward-incremental|ffi)
-            if [[ "$BACKUP_TYPE" != "forever_incremental" ]]; then
-                BACKUP_TYPE="forever_incremental"
-                KEEP_COUNT="7"
-                PARALLEL_JOBS="4"
-            fi
-            ;;
-        4|synthetic_full|synthetic-full-backup|sfb)
-            if [[ "$BACKUP_TYPE" != "synthetic_full" ]]; then
-                BACKUP_TYPE="synthetic_full"
-                KEEP_COUNT="2"
-                PARALLEL_JOBS="4"
-                FULL_CYCLE_MODE="max_incr"
-                FULL_CYCLE_VALUE="6"
-            fi
-            ;;
-        *)
-            BACKUP_TYPE="full"
-            ;;
-    esac
+    while true; do
+        t="$(zb_tui_prompt_default "Select mode (1/2/3/4)" "$cur")" || return 1
+        case "$t" in
+            1|full)
+                BACKUP_TYPE="full"
+                break
+                ;;
+            2|incremental)
+                if [[ "$BACKUP_TYPE" != "incremental" ]]; then
+                    BACKUP_TYPE="incremental"
+                    [[ "$KEEP_COUNT" == "7" ]] && KEEP_COUNT="2"
+                    [[ "$PARALLEL_JOBS" == "2" ]] && PARALLEL_JOBS="4"
+                fi
+                break
+                ;;
+            3|forever_incremental|forever-forward-incremental|ffi)
+                if [[ "$BACKUP_TYPE" != "forever_incremental" ]]; then
+                    BACKUP_TYPE="forever_incremental"
+                    [[ "$KEEP_COUNT" == "2" ]] && KEEP_COUNT="7"
+                    [[ "$PARALLEL_JOBS" == "2" ]] && PARALLEL_JOBS="4"
+                fi
+                break
+                ;;
+            4|synthetic_full|synthetic-full-backup|sfb)
+                if [[ "$BACKUP_TYPE" != "synthetic_full" ]]; then
+                    BACKUP_TYPE="synthetic_full"
+                    [[ "$KEEP_COUNT" == "7" ]] && KEEP_COUNT="2"
+                    [[ "$PARALLEL_JOBS" == "2" ]] && PARALLEL_JOBS="4"
+                    [[ -n "${FULL_CYCLE_MODE:-}" ]] || FULL_CYCLE_MODE="max_incr"
+                    [[ -n "${FULL_CYCLE_VALUE:-}" ]] || FULL_CYCLE_VALUE="6"
+                fi
+                break
+                ;;
+            *)
+                zb_warn "Invalid mode '$t'. Please enter 1, 2, 3, or 4."
+                ;;
+        esac
+    done
 }
 
 zb_tui_edit_retention() {
@@ -251,21 +260,29 @@ zb_tui_edit_scope() {
     local sc="1"
     [[ "$SCOPE_MODE" == "domains" ]] && sc="2"
     [[ "$SCOPE_MODE" == "accounts" ]] && sc="3"
-    sc="$(zb_tui_prompt_default "Select scope (1-3)" "$sc")" || return 1
-    case "$sc" in
-        2)
-            SCOPE_MODE="domains"
-            SCOPE_VALUES="$(zb_tui_prompt_default "Domain list (comma-separated, e.g. corp.vn,sub.corp.vn)" "$SCOPE_VALUES")" || return 1
-            ;;
-        3)
-            SCOPE_MODE="accounts"
-            SCOPE_VALUES="$(zb_tui_prompt_default "Email list (comma-separated, e.g. a@corp.vn,b@corp.vn)" "$SCOPE_VALUES")" || return 1
-            ;;
-        *)
-            SCOPE_MODE="all"
-            SCOPE_VALUES=""
-            ;;
-    esac
+    while true; do
+        sc="$(zb_tui_prompt_default "Select scope (1-3)" "$sc")" || return 1
+        case "$sc" in
+            1|all)
+                SCOPE_MODE="all"
+                SCOPE_VALUES=""
+                break
+                ;;
+            2|domains)
+                SCOPE_MODE="domains"
+                SCOPE_VALUES="$(zb_tui_prompt_default "Domain list (comma-separated, e.g. corp.vn,sub.corp.vn)" "$SCOPE_VALUES")" || return 1
+                break
+                ;;
+            3|accounts)
+                SCOPE_MODE="accounts"
+                SCOPE_VALUES="$(zb_tui_prompt_default "Email list (comma-separated, e.g. a@corp.vn,b@corp.vn)" "$SCOPE_VALUES")" || return 1
+                break
+                ;;
+            *)
+                zb_warn "Invalid scope '$sc'. Please enter 1, 2, or 3."
+                ;;
+        esac
+    done
 }
 
 zb_tui_edit_prune_timing() {
@@ -609,9 +626,14 @@ zb_tui_pick_job_id() {
     zb_msg "Configured Jobs:"
     local idx=0
     while (( idx < ${#ids[@]} )); do
-        zb_job_load "${ids[$idx]}" >/dev/null 2>&1 || true
-        printf '  %2d) %-18s [%s | enabled=%s | %s]\n' \
-            "$((idx + 1))" "${ids[$idx]}" "$BACKUP_TYPE" "$ENABLED" "$(zb_job_schedule_human)"
+        (
+            if zb_job_load "${ids[$idx]}" >/dev/null 2>&1; then
+                printf '  %2d) %-18s [%s | enabled=%s | %s]\n' \
+                    "$((idx + 1))" "${ids[$idx]}" "$BACKUP_TYPE" "$ENABLED" "$(zb_job_schedule_human)"
+            else
+                printf '  %2d) %-18s [INVALID CONFIG]\n' "$((idx + 1))" "${ids[$idx]}"
+            fi
+        ) || true
         idx=$((idx + 1))
     done
 
@@ -622,7 +644,7 @@ zb_tui_pick_job_id() {
         ZB_PICKED_JOB="${ids[$((10#$sel - 1))]}"
         return 0
     fi
-    if [[ -f "$(zb_job_file "$sel")" ]]; then
+    if zb_valid_slug "$sel" && [[ -f "$(zb_job_file "$sel")" ]]; then
         ZB_PICKED_JOB="$sel"
         return 0
     fi
@@ -1384,6 +1406,11 @@ zb_tui_restore_ftp_wizard() (
     _zb_ftp_wiz_cleanup() {
         local rc=$?
         trap - EXIT INT TERM HUP
+        _zb_ftp_cleanup_ctx 2>/dev/null || true
+        if [[ -n "${ZB_FTP_ACTIVE_PENDING_STAGE:-}" && -d "$ZB_FTP_ACTIVE_PENDING_STAGE" && ! -L "$ZB_FTP_ACTIVE_PENDING_STAGE" ]]; then
+            rm -rf -- "$ZB_FTP_ACTIVE_PENDING_STAGE" 2>/dev/null || true
+            ZB_FTP_ACTIVE_PENDING_STAGE=""
+        fi
         if [[ "${ZB_WIZ_KEEP_LOCAL:-no}" != "yes" && -n "${ZB_WIZ_STAGE_DIR:-}" && -d "$ZB_WIZ_STAGE_DIR" && ! -L "$ZB_WIZ_STAGE_DIR" ]]; then
             rm -rf -- "$ZB_WIZ_STAGE_DIR" 2>/dev/null || true
         fi
@@ -1425,7 +1452,7 @@ zb_tui_restore_ftp_wizard() (
             f_host="$(zb_tui_prompt_default "Remote Server Hostname or IP (0 to cancel)" "$f_host")" || { _ftp_prompt_eof=1; return 1; }
             f_host="$(zb_trim "$f_host")"
             [[ "$f_host" == "0" ]] && return 1
-            if [[ -n "$f_host" && "$f_host" != *[[:space:]]* && "$f_host" != */* ]]; then
+            if [[ -n "$f_host" && "$f_host" =~ ^[A-Za-z0-9.-]+$ ]]; then
                 break
             fi
             zb_warn "Invalid hostname or IP."
@@ -1451,12 +1478,12 @@ zb_tui_restore_ftp_wizard() (
         [[ -n "$f_pass" ]] && pw_prompt="FTP / SFTP Password (press Enter to keep existing): "
         local pw_in=""
         if [[ -t 0 ]]; then
-            read -r -s -p "$pw_prompt" pw_in || { _ftp_prompt_eof=1; return 1; }
+            IFS= read -r -s -p "$pw_prompt" pw_in || { _ftp_prompt_eof=1; return 1; }
             printf '\n'
         else
-            read -r pw_in || { _ftp_prompt_eof=1; return 1; }
+            IFS= read -r pw_in || { _ftp_prompt_eof=1; return 1; }
         fi
-        pw_in="$(zb_trim "$pw_in")"
+        pw_in="${pw_in//$ZB_CR/}"
         [[ -n "$pw_in" ]] && f_pass="$pw_in"
         if [[ "$f_proto" == "ftp" ]]; then
             f_ssl="$(zb_tui_prompt_yesno "Require FTPS SSL encryption on port 21?" "${f_ssl:-no}")" || { _ftp_prompt_eof=1; return 1; }
@@ -1614,88 +1641,98 @@ zb_tui_restore_ftp_wizard() (
 
             prev_good_rdir="$f_rdir"
 
-            # Step 2: Select / Browse Folder on FTP Server after connecting
-            zb_msg ""
-            zb_msg "------------------------------------------------------------"
-            zb_msg "Step 2 - Select Folder on Remote FTP/SFTP Server"
-            zb_msg "  Connected  : ${f_proto}://${f_host}:${f_port} (User: ${f_user})"
-            zb_msg "  Remote Dir : ${f_rdir}"
-            zb_msg "------------------------------------------------------------"
-            if (( ${#ZB_FTP_BROWSE_DIRS[@]} == 0 && ${#ZB_FTP_BROWSE_FILES[@]} == 0 )); then
-                zb_warn "Directory '${f_rdir}' on server is empty (0 subfolders, 0 files)."
-            else
+            # Step 2: Select / Browse Folder on FTP Server after connecting (reuses cached listing on invalid input)
+            local step2_action=""
+            while true; do
+                zb_msg ""
+                zb_msg "------------------------------------------------------------"
+                zb_msg "Step 2 - Select Folder on Remote FTP/SFTP Server"
+                zb_msg "  Connected  : ${f_proto}://${f_host}:${f_port} (User: ${f_user})"
+                zb_msg "  Remote Dir : ${f_rdir}"
+                zb_msg "------------------------------------------------------------"
+                if (( ${#ZB_FTP_BROWSE_DIRS[@]} == 0 && ${#ZB_FTP_BROWSE_FILES[@]} == 0 )); then
+                    zb_warn "Directory '${f_rdir}' on server is empty (0 subfolders, 0 files)."
+                else
+                    if (( ${#ZB_FTP_BROWSE_DIRS[@]} > 0 )); then
+                        zb_msg "  Subfolders in '${f_rdir}':"
+                        local bd_i=0
+                        while (( bd_i < ${#ZB_FTP_BROWSE_DIRS[@]} )); do
+                            printf '    %2d) %s\n' "$((bd_i + 1))" "${ZB_FTP_BROWSE_DIRS[$bd_i]}"
+                            bd_i=$((bd_i + 1))
+                        done
+                    fi
+                    if (( ${#ZB_FTP_BROWSE_FILES[@]} > 0 )); then
+                        zb_msg "  Files directly in '${f_rdir}' (${#ZB_FTP_BROWSE_FILES[@]}):"
+                        local bf_i=0 bf_lim="${#ZB_FTP_BROWSE_FILES[@]}"
+                        (( bf_lim > 15 )) && bf_lim=15
+                        while (( bf_i < bf_lim )); do
+                            printf '    - %s\n' "${ZB_FTP_BROWSE_FILES[$bf_i]}"
+                            bf_i=$((bf_i + 1))
+                        done
+                        (( ${#ZB_FTP_BROWSE_FILES[@]} > 15 )) && zb_msg "    ... and $(( ${#ZB_FTP_BROWSE_FILES[@]} - 15 )) more file(s)."
+                    fi
+                fi
+                zb_msg "------------------------------------------------------------"
                 if (( ${#ZB_FTP_BROWSE_DIRS[@]} > 0 )); then
-                    zb_msg "  Subfolders in '${f_rdir}':"
-                    local bd_i=0
-                    while (( bd_i < ${#ZB_FTP_BROWSE_DIRS[@]} )); do
-                        printf '    %2d) %s\n' "$((bd_i + 1))" "${ZB_FTP_BROWSE_DIRS[$bd_i]}"
-                        bd_i=$((bd_i + 1))
-                    done
+                    zb_msg "   1-${#ZB_FTP_BROWSE_DIRS[@]}) Open subfolder above (browse deeper on FTP)"
                 fi
-                if (( ${#ZB_FTP_BROWSE_FILES[@]} > 0 )); then
-                    zb_msg "  Files directly in '${f_rdir}' (${#ZB_FTP_BROWSE_FILES[@]}):"
-                    local bf_i=0 bf_lim="${#ZB_FTP_BROWSE_FILES[@]}"
-                    (( bf_lim > 15 )) && bf_lim=15
-                    while (( bf_i < bf_lim )); do
-                        printf '    - %s\n' "${ZB_FTP_BROWSE_FILES[$bf_i]}"
-                        bf_i=$((bf_i + 1))
-                    done
-                    (( ${#ZB_FTP_BROWSE_FILES[@]} > 15 )) && zb_msg "    ... and $(( ${#ZB_FTP_BROWSE_FILES[@]} - 15 )) more file(s)."
+                zb_msg "     s) Scan THIS folder (${f_rdir}) and show backup details"
+                zb_msg "     p) Type a remote folder path manually on FTP server"
+                if [[ "$f_rdir" != "/" ]]; then
+                    zb_msg "     u) Go up to parent directory"
                 fi
-            fi
-            zb_msg "------------------------------------------------------------"
-            if (( ${#ZB_FTP_BROWSE_DIRS[@]} > 0 )); then
-                zb_msg "   1-${#ZB_FTP_BROWSE_DIRS[@]}) Open subfolder above (browse deeper on FTP)"
-            fi
-            zb_msg "     s) Scan THIS folder (${f_rdir}) and show backup details"
-            zb_msg "     p) Type a remote folder path manually on FTP server"
-            if [[ "$f_rdir" != "/" ]]; then
-                zb_msg "     u) Go up to parent directory"
-            fi
-            zb_msg "     0) Back to FTP / SFTP connection selection"
-            zb_msg ""
+                zb_msg "     0) Back to FTP / SFTP connection selection"
+                zb_msg ""
 
-            local bpick=""
-            bpick="$(zb_tui_prompt_default "Select remote folder or action" "s")" || return 0
-            bpick="$(zb_trim "$bpick")"
-            if [[ "$bpick" == "0" || "${bpick,,}" == "q" ]]; then
-                conn_canceled=1
-                break
-            elif [[ "${bpick,,}" == "p" ]]; then
-                local man_rdir=""
-                man_rdir="$(zb_tui_prompt_default "Remote directory path on FTP/SFTP server" "$f_rdir")" || return 0
-                man_rdir="$(zb_trim "$man_rdir")"
-                [[ -n "$man_rdir" ]] && f_rdir="$man_rdir"
-                continue
-            elif [[ "${bpick,,}" == "u" && "$f_rdir" != "/" ]]; then
-                local up_d="${f_rdir%/}"
-                up_d="${up_d%/*}"
-                f_rdir="${up_d:-/}"
-                continue
-            elif [[ "$bpick" =~ ^[0-9]+$ ]] && (( 10#$bpick >= 1 && 10#$bpick <= ${#ZB_FTP_BROWSE_DIRS[@]} )); then
-                f_rdir="${ZB_FTP_BROWSE_DIRS[$((10#$bpick - 1))]}"
-                f_rdir="${f_rdir%/}"
-                [[ -n "$f_rdir" ]] || f_rdir="/"
-                continue
-            elif [[ "${bpick,,}" != "s" ]]; then
-                zb_warn "Invalid selection: $bpick"
-                zb_pause
-                continue
-            fi
-
-            # Step 3: Scan selected FTP folder & display backup catalog / file details
-            zb_msg ""
-            zb_info "Scanning backups inside remote folder '${f_rdir}'..."
-            if ! zb_ftp_discover_backups "$f_proto" "$f_host" "$f_port" "$f_user" "$f_pass" "$f_rdir" "$f_ssl"; then
-                zb_pause
-                continue
-            fi
-
-            if (( ${#ZB_FTP_URLS[@]} == 0 )); then
-                zb_warn "No restorable Zimbra backups (.tar/.tar.gz, unpacked snapshot, or *@*.tgz files) found under '${f_rdir}'."
-                zb_pause
-                continue
-            fi
+                local bpick=""
+                bpick="$(zb_tui_prompt_default "Select remote folder or action" "s")" || return 0
+                bpick="$(zb_trim "$bpick")"
+                if [[ "$bpick" == "0" || "${bpick,,}" == "q" ]]; then
+                    conn_canceled=1
+                    step2_action="cancel"
+                    break
+                elif [[ "${bpick,,}" == "p" ]]; then
+                    local man_rdir=""
+                    man_rdir="$(zb_tui_prompt_default "Remote directory path on FTP/SFTP server" "$f_rdir")" || return 0
+                    man_rdir="$(zb_trim "$man_rdir")"
+                    [[ -n "$man_rdir" ]] && f_rdir="$man_rdir"
+                    step2_action="browse"
+                    break
+                elif [[ "${bpick,,}" == "u" && "$f_rdir" != "/" ]]; then
+                    local up_d="${f_rdir%/}"
+                    up_d="${up_d%/*}"
+                    f_rdir="${up_d:-/}"
+                    step2_action="browse"
+                    break
+                elif [[ "$bpick" =~ ^[0-9]+$ ]] && (( 10#$bpick >= 1 && 10#$bpick <= ${#ZB_FTP_BROWSE_DIRS[@]} )); then
+                    f_rdir="${ZB_FTP_BROWSE_DIRS[$((10#$bpick - 1))]}"
+                    f_rdir="${f_rdir%/}"
+                    [[ -n "$f_rdir" ]] || f_rdir="/"
+                    step2_action="browse"
+                    break
+                elif [[ "${bpick,,}" == "s" ]]; then
+                    # Step 3: Scan selected FTP folder & display backup catalog / file details
+                    zb_msg ""
+                    zb_info "Scanning backups inside remote folder '${f_rdir}'..."
+                    if ! zb_ftp_discover_backups "$f_proto" "$f_host" "$f_port" "$f_user" "$f_pass" "$f_rdir" "$f_ssl"; then
+                        zb_pause
+                        continue
+                    fi
+                    if (( ${#ZB_FTP_URLS[@]} == 0 )); then
+                        zb_warn "No restorable Zimbra backups (.tar/.tar.gz, unpacked snapshot, or *@*.tgz files) found under '${f_rdir}'."
+                        zb_pause
+                        continue
+                    fi
+                    step2_action="scan_ok"
+                    break
+                else
+                    zb_warn "Invalid selection: $bpick"
+                    zb_pause
+                    continue
+                fi
+            done
+            [[ "$step2_action" == "cancel" ]] && break
+            [[ "$step2_action" == "browse" ]] && continue
 
             local back_to_browse=0
             while true; do
@@ -1710,7 +1747,7 @@ zb_tui_restore_ftp_wizard() (
                 local rpick=""
                 rpick="$(zb_tui_prompt_default "Select backup number [NO.] to restore" "$r_def")" || return 0
                 rpick="$(zb_trim "$rpick")"
-                [[ "$rpick" == "0" || -z "$rpick" ]] && break
+                [[ "$rpick" == "0" || "${rpick,,}" == "q" || -z "$rpick" ]] && break
                 if [[ "${rpick,,}" == "b" || "${rpick,,}" == "p" || "${rpick,,}" == "d" ]]; then
                     back_to_browse=1
                     break
@@ -1737,10 +1774,29 @@ zb_tui_restore_ftp_wizard() (
                 zb_msg "------------------------------------------------------------"
 
                 local def_stage="${CUSTOM_RESTORE_DIR:-${DEFAULT_BACKUP_DIR:-/home/backup}}"
-                local stage_base=""
-                stage_base="$(zb_tui_prompt_default "Local folder on THIS Zimbra server to download & restore into (0 to cancel)" "$def_stage")" || return 0
-                stage_base="$(zb_trim "$stage_base")"
-                [[ "$stage_base" == "0" || -z "$stage_base" ]] && continue
+                local stage_base="" step4_canceled=0
+                while true; do
+                    stage_base="$(zb_tui_prompt_default "Local folder on THIS Zimbra server to download & restore into (0 to cancel)" "$def_stage")" || return 0
+                    stage_base="$(zb_trim "$stage_base")"
+                    if [[ "$stage_base" == "0" || -z "$stage_base" ]]; then
+                        step4_canceled=1
+                        break
+                    fi
+                    stage_base="$(zb_normalize_dir_input "$stage_base")"
+                    if ! zb_valid_safe_path "$stage_base"; then
+                        zb_warn "Invalid local directory path: $stage_base"
+                        continue
+                    fi
+                    if ! zb_check_no_symlinks "$stage_base"; then
+                        continue
+                    fi
+                    if [[ "${REQUIRE_MOUNTPOINT:-no}" == "yes" && "$stage_base" == "${DEFAULT_BACKUP_DIR:-}" ]] && ! zb_has_mounted_base "$stage_base"; then
+                        zb_err "REQUIRE_MOUNTPOINT=yes and '$stage_base' is NOT a mounted external filesystem (refusing to fill OS root partition)." || true
+                        continue
+                    fi
+                    break
+                done
+                (( step4_canceled == 1 )) && continue
 
                 ZB_WIZ_KEEP_LOCAL="$(zb_tui_prompt_yesno "Keep downloaded backup on local disk after restore finishes (reusable in Menu 4)?" "no")" || return 0
 
@@ -1808,15 +1864,27 @@ zb_tui_catalog_menu() {
         read -r -p "Select [0-4]: " c || return 0
         case "$(zb_trim "$c")" in
             1)
+                if (( ${#ZB_CAT_PATHS[@]} == 0 )); then
+                    zb_warn "No backup snapshots available to inspect."
+                    zb_pause
+                    continue
+                fi
                 local idx="" kw=""
-                idx="$(zb_tui_prompt_default "Enter backup number [NO.]" "1")" || continue
+                idx="$(zb_tui_prompt_default "Enter backup number [NO.] (0 to cancel)" "1")" || continue
+                [[ "$idx" == "0" || -z "$idx" ]] && continue
                 kw="$(zb_tui_prompt_default "Search account keyword (Enter = show all)" "")" || continue
                 zb_inspect_snapshot "$idx" "$view_dir" "$kw" || true
                 zb_pause
                 ;;
             2)
+                if (( ${#ZB_CAT_PATHS[@]} == 0 )); then
+                    zb_warn "No backup snapshots available to verify."
+                    zb_pause
+                    continue
+                fi
                 local v_idx=""
-                v_idx="$(zb_tui_prompt_default "Enter backup number [NO.] to verify" "1")" || continue
+                v_idx="$(zb_tui_prompt_default "Enter backup number [NO.] to verify (0 to cancel)" "1")" || continue
+                [[ "$v_idx" == "0" || -z "$v_idx" ]] && continue
                 if [[ -n "$view_dir" ]]; then
                     zb_cli_backup verify "$v_idx" --dir "$view_dir" || true
                 else
@@ -1831,10 +1899,10 @@ zb_tui_catalog_menu() {
                     local ext_dir=""
                     ext_dir="$(zb_tui_prompt_default "Custom directory path" "${CUSTOM_RESTORE_DIR:-$DEFAULT_BACKUP_DIR}")" || continue
                     ext_dir="$(zb_normalize_dir_input "$ext_dir")"
-                    if [[ -n "$ext_dir" ]] && zb_valid_safe_path "$ext_dir"; then
+                    if [[ -n "$ext_dir" ]] && zb_valid_safe_path "$ext_dir" && [[ -d "$ext_dir" ]] && zb_check_no_symlinks "$ext_dir"; then
                         view_dir="$ext_dir"
                     else
-                        zb_err "Invalid directory path: $ext_dir" || true
+                        zb_err "Directory does not exist or is invalid: $ext_dir" || true
                         zb_pause
                     fi
                 fi
@@ -1891,7 +1959,7 @@ zb_tui_configure_job_ftp() {
                 local def_ch="1"
                 [[ "$FTP_PROTOCOL" == "sftp" ]] && def_ch="2"
                 p_choice="$(zb_tui_prompt_default "Select protocol [1-2]" "$def_ch")" || continue
-                if [[ "$p_choice" == "2" ]]; then
+                if [[ "$p_choice" == "2" || "${p_choice,,}" == "sftp" ]]; then
                     FTP_PROTOCOL="sftp"
                     if [[ "$FTP_PORT" == "21" || -z "$FTP_PORT" ]]; then
                         FTP_PORT="22"
@@ -1929,12 +1997,12 @@ zb_tui_configure_job_ftp() {
             7)
                 local pw_in=""
                 if [[ -t 0 ]]; then
-                    read -r -s -p "Enter FTP/SFTP Password (hidden): " pw_in || true
+                    IFS= read -r -s -p "Enter FTP/SFTP Password (hidden): " pw_in || continue
                     printf '\n'
                 else
-                    read -r pw_in || true
+                    IFS= read -r pw_in || continue
                 fi
-                pw_in="$(zb_trim "$pw_in")"
+                pw_in="${pw_in//$ZB_CR/}"
                 if [[ -n "$pw_in" ]]; then
                     FTP_PASSWORD="$pw_in"
                     zb_info "Password updated."
@@ -1979,7 +2047,7 @@ zb_tui_configure_job_ftp_wizard() {
     zb_msg "  2) sftp - SSH File Transfer Protocol (default port 22 over SSH)"
     local p_choice=""
     p_choice="$(zb_tui_prompt_default "Select protocol [1-2]" "1")" || return 1
-    if [[ "$p_choice" == "2" ]]; then
+    if [[ "$p_choice" == "2" || "${p_choice,,}" == "sftp" ]]; then
         FTP_PROTOCOL="sftp"
         FTP_PORT="22"
     else
@@ -1995,7 +2063,15 @@ zb_tui_configure_job_ftp_wizard() {
         zb_warn "Server Host is required and must contain only letters, digits, '.', '-'."
     done
 
-    FTP_PORT="$(zb_tui_prompt_default "Port (1-65535)" "$FTP_PORT")" || return 1
+    while true; do
+        local port_in=""
+        port_in="$(zb_tui_prompt_default "Port (1-65535)" "$FTP_PORT")" || return 1
+        if [[ "$port_in" =~ ^[0-9]{1,5}$ ]] && (( 10#$port_in >= 1 && 10#$port_in <= 65535 )); then
+            FTP_PORT="$port_in"
+            break
+        fi
+        zb_warn "Invalid port '$port_in'. Enter an integer between 1 and 65535."
+    done
 
     while true; do
         FTP_USER="$(zb_tui_prompt_default "FTP/SFTP Username" "$FTP_USER")" || return 1
@@ -2007,12 +2083,12 @@ zb_tui_configure_job_ftp_wizard() {
 
     local pw_in=""
     if [[ -t 0 ]]; then
-        read -r -s -p "Enter FTP/SFTP Password (hidden): " pw_in || true
+        IFS= read -r -s -p "Enter FTP/SFTP Password (hidden): " pw_in || return 1
         printf '\n'
     else
-        read -r pw_in || true
+        IFS= read -r pw_in || return 1
     fi
-    FTP_PASSWORD="$(zb_trim "$pw_in")"
+    FTP_PASSWORD="${pw_in//$ZB_CR/}"
 
     FTP_REMOTE_DIR="$(zb_tui_prompt_default "Remote directory path on server" "/${JOB_ID}")" || return 1
     [[ "$FTP_REMOTE_DIR" == /* ]] || FTP_REMOTE_DIR="/$FTP_REMOTE_DIR"
@@ -2125,14 +2201,15 @@ zb_tui_settings_menu() {
                 if new_tg_en="$(zb_tui_prompt_yesno "Enable Telegram Bot alerts?" "$TELEGRAM_ENABLED")"; then
                     TELEGRAM_ENABLED="$new_tg_en"
                     if [[ "$TELEGRAM_ENABLED" == "yes" ]]; then
-                        if [[ -t 0 && -n "$TELEGRAM_TOKEN" ]]; then
-                            local tg_tok_in=""
-                            read -r -s -p "Telegram Bot Token (leave blank to keep existing): " tg_tok_in || tg_tok_in=""
+                        if [[ -t 0 ]]; then
+                            local tg_tok_in="" tg_prompt="Telegram Bot Token (hidden): "
+                            [[ -n "$TELEGRAM_TOKEN" ]] && tg_prompt="Telegram Bot Token (leave blank to keep existing): "
+                            IFS= read -r -s -p "$tg_prompt" tg_tok_in || continue
                             printf '\n'
                             tg_tok_in="$(zb_trim "$tg_tok_in")"
                             [[ -n "$tg_tok_in" ]] && TELEGRAM_TOKEN="$tg_tok_in"
                         else
-                            TELEGRAM_TOKEN="$(zb_tui_prompt_default "Telegram Bot Token" "")" || continue
+                            TELEGRAM_TOKEN="$(zb_tui_prompt_default "Telegram Bot Token" "$TELEGRAM_TOKEN")" || continue
                         fi
                         TELEGRAM_CHAT_ID="$(zb_tui_prompt_default "Telegram Chat ID" "$TELEGRAM_CHAT_ID")" || continue
                         TELEGRAM_THREAD_ID="$(zb_tui_prompt_default "Topic Thread ID (blank if none)" "$TELEGRAM_THREAD_ID")" || continue
@@ -2223,14 +2300,19 @@ zb_tui_logs_menu() {
     zb_ensure_state_dirs || true
     while true; do
         zb_tui_header "OPERATIONAL LOGS ($ZB_LOG_DIR)"
+        local had_nullglob=0
+        shopt -q nullglob && had_nullglob=1
         shopt -s nullglob
+        local -a raw_logs=("$ZB_LOG_DIR"/*.log)
+        (( had_nullglob == 1 )) || shopt -u nullglob
         local -a logs=()
-        local f
-        while IFS= read -r f; do
-            [[ -n "$f" ]] || continue
-            logs+=("$f")
-        done < <({ ls -1t "$ZB_LOG_DIR"/*.log 2>/dev/null || true; } | head -n 15)
-        shopt -u nullglob
+        if (( ${#raw_logs[@]} > 0 )); then
+            local f
+            while IFS= read -r f; do
+                [[ -n "$f" ]] || continue
+                logs+=("$f")
+            done < <({ ls -1t -- "${raw_logs[@]}" 2>/dev/null || true; } | head -n 15)
+        fi
 
         if (( ${#logs[@]} == 0 )); then
             zb_msg "No execution logs recorded yet."
@@ -2331,7 +2413,7 @@ zb_tui_main() {
                     d_c="$(zb_trim "$d_c")"
                     case "$d_c" in
                         1) continue ;;
-                        0|""|q) break ;;
+                        0|""|q|Q) break ;;
                         *)
                             zb_warn "Invalid selection."
                             zb_pause
@@ -2339,7 +2421,7 @@ zb_tui_main() {
                     esac
                 done
                 ;;
-            0|q|exit) return 0 ;;
+            0|q|Q|exit|EXIT) return 0 ;;
             "") ;;
             *)
                 zb_warn "Invalid selection. Enter a number between 0 and 10."

@@ -10,17 +10,37 @@ Debian packages use the classic BSD ar format containing:
 import gzip
 import io
 import os
+import re
 import stat
 import struct
 import tarfile
 import time
 
-VERSION = "0.3.32"
+
+VERSION = "0.3.33"
 RELEASE = "1"
+
+
+def _read_version_from_common(default_ver: str, default_rel: str):
+    ver, rel = default_ver, default_rel
+    if not os.path.exists("lib/common.sh"):
+        return ver, rel
+    with open("lib/common.sh", "r", encoding="utf-8") as f:
+        text = f.read()
+    m_v = re.search(r'^ZB_VERSION="([^"]+)"', text, re.M)
+    m_r = re.search(r'^ZB_PKG_RELEASE="([^"]+)"', text, re.M)
+    if m_v:
+        ver = m_v.group(1)
+    if m_r:
+        rel = m_r.group(1)
+    return ver, rel
+
+
+VERSION, RELEASE = _read_version_from_common(VERSION, RELEASE)
 DEB_VERSION = f"{VERSION}-{RELEASE}"
 PKG_NAME = "zimbra-backup"
 DEB_FILENAME = f"{PKG_NAME}_{DEB_VERSION}_all.deb"
-BUILD_TIME = 1730635200  # 2026-11-03 12:00:00 UTC (reproducible build)
+BUILD_TIME = 1730635200  # 2024-11-03 12:00:00 UTC (reproducible build)
 
 
 def make_ar_header(name: str, size: int, mtime: int = BUILD_TIME, mode: int = 0o100644) -> bytes:
@@ -49,7 +69,7 @@ Maintainer: Zimbra Backup Maintainers <ops@localhost>
 Section: admin
 Priority: optional
 Homepage: https://github.com/0xAndyNew/Backup-Zimbra
-Depends: bash (>= 4.2), coreutils, findutils, mawk | gawk, grep, sed, tar, gzip, curl, cron, util-linux
+Depends: bash (>= 4.2), coreutils, diffutils, findutils, mawk | gawk, grep, sed, tar, gzip, curl, cron, util-linux
 Description: Unified backup and granular restore manager for Zimbra Collaboration OSE
  Provides streamlined pure-ASCII English TUI and automation CLI with multi-job crontab
  scheduling, chain-based incremental backups, SHA-256 manifest verification, and per-user restore.

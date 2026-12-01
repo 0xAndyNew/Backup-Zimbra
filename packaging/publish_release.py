@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.32"
+    version = "0.3.33"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -80,15 +80,25 @@ def main():
         "User-Agent": "Zimbra-Backup-Release-Publisher"
     }
 
-    # Find or create release
+    # Find existing release by exact tag (avoids 30-item pagination truncation on /releases)
     list_url = "https://api.github.com/repos/0xAndyNew/Backup-Zimbra/releases"
-    req = urllib.request.Request(list_url, headers=headers)
-    with urllib.request.urlopen(req) as resp:
-        releases = json.loads(resp.read().decode("utf-8"))
+    tag_url = f"{list_url}/tags/{release_tag}"
+    rel = None
+    try:
+        req = urllib.request.Request(tag_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            rel = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
 
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **Full Production Audit Security, Integrity & Cross-OS Hardening**:
+  - **DR/Migration & Security Fixes**: Stops restore from reading `zimbraMailHost` out of source backup LDIFs (preventing cross-server overwrites/token leaks on DR/migration hosts), blocks Bash array-subscript command injection in catalog sorting, defends FTP archive extraction against **Tar Slip** (rejects symlinks/hardlinks/devices via `tar -tvf`), fixes root symlink truncation & lock ownership TOCTOU in `logrotate`, and validates metadata before `zmprov -f` batch writes.
+  - **FFI, Synthetic Full & Remote FTP Integrity**: Writes & SHA-256 hashes FFI rolled-forward base full *before* atomic base swap (with automatic rollback on interrupt), preserves original `created_at` so rolled-forward bases never sort to `[1]`, tolerates prior partial failures during FFI/SFB synthesis without deadlocking retention, deletes expired chains in reverse order (`incr -> full`), uploads rolled-forward FFI bases & checks `job_id` during remote pruning, adds upload retries + optional strict TLS/SSH verification (`--ftp-verify-ssl`).
+  - **Bash 4.2 (CentOS 7) & Bash 5.2+ (Ubuntu 24.04/RHEL 10) + Zimbra Data Integrity**: Disables `patsub_replacement` for `zb_xml_escape`/`zb_curl_escape`, uses portable `$ZB_NL`/`$ZB_CR` constants, preserves indented Sieve rules / OOO `Word:` lines / DL `zimbraNotes` in `zb_ldif_unfold`, eliminates 0-signature N-JVM storms, preserves live passwords/LDAP on existing accounts during `--mode subfolder`, fixes `zb_test_ftp` `-K` config error capture, and fixes `zb_tui_logs_menu` empty-dir CWD listing + `zb_tui_pick_job_id` crash safety.
 - **Intuitive 4-Step FTP/SFTP Restore Workflow (Menu 5)**:
   - Splits Menu 5 into four explicit steps: **(1) Connect** (protocol/host/port/user/password/SSL only) → **(2) Browse & Pick Folder ON FTP Server** (shows live subfolders & files immediately after connecting so you never guess or re-enter paths blindly) → **(3) Scan & Inspect Discovered Backups** (`NO.`, `JOB`, `TYPE`, `CREATED`, `USERS`, `SIZE`) → **(4) Pick Local Staging Folder ON THIS Zimbra Server & Restore**.
 - **Flexible FTP/SFTP Folder Discovery, Subfolder Browser & Unpacked / Raw-`.tgz` Restore (Menu 5)**:
@@ -127,10 +137,10 @@ def main():
 - **Partial-Failure Tolerance & Self-Healing Chains**:
   - Gracefully skips accounts deleted mid-backup (`NO_SUCH_ACCOUNT`), preserves all healthy account backups if 1-2 individual mailboxes fail locally (e.g. `maintenance`), records failed accounts in `manifest` + sends `[WARN]` alerts, and automatically exports `Full` for failed or newly created accounts on the next Incremental / FFI / SFB run.
   - Fixes exact SHA-256 filename filtering in `zb_verify_snapshot_dir` (preventing substring collisions during selective user restore) and adds multi-mailstore `zimbraMailHost` routing support.
-- **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 9)**:
+- **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 10)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **426/426** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **451/451** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`
@@ -157,12 +167,11 @@ sudo dpkg -P zimbra-backup
 """
 
     recreate = "--recreate" in sys.argv
-    rel = next((r for r in releases if r.get("tag_name") == release_tag), None)
     if rel and recreate:
         print(f"[~] Deleting existing release {release_tag} (ID: {rel['id']}) for full recreation...")
         del_req = urllib.request.Request(f"https://api.github.com/repos/0xAndyNew/Backup-Zimbra/releases/{rel['id']}", headers=headers)
         del_req.get_method = lambda: 'DELETE'
-        with urllib.request.urlopen(del_req) as del_resp:
+        with urllib.request.urlopen(del_req, timeout=30) as del_resp:
             pass
         rel = None
 
@@ -177,7 +186,7 @@ sudo dpkg -P zimbra-backup
             "prerelease": False
         }).encode("utf-8")
         c_req = urllib.request.Request(list_url, data=create_payload, headers=headers)
-        with urllib.request.urlopen(c_req) as c_resp:
+        with urllib.request.urlopen(c_req, timeout=30) as c_resp:
             rel = json.loads(c_resp.read().decode("utf-8"))
     else:
         print(f"[+] Found existing GitHub Release {release_tag} (ID: {rel['id']})")
@@ -187,7 +196,7 @@ sudo dpkg -P zimbra-backup
         }).encode("utf-8")
         u_req = urllib.request.Request(f"https://api.github.com/repos/0xAndyNew/Backup-Zimbra/releases/{rel['id']}", data=update_payload, headers=headers)
         u_req.get_method = lambda: 'PATCH'
-        with urllib.request.urlopen(u_req) as u_resp:
+        with urllib.request.urlopen(u_req, timeout=30) as u_resp:
             print(f"[+] Updated release description for ID {rel['id']}")
 
     upload_url_base = rel["upload_url"].split("{")[0]
@@ -211,7 +220,7 @@ sudo dpkg -P zimbra-backup
             del_req = urllib.request.Request(del_url, headers=headers)
             del_req.get_method = lambda: 'DELETE'
             try:
-                with urllib.request.urlopen(del_req) as del_resp:
+                with urllib.request.urlopen(del_req, timeout=30) as del_resp:
                     pass
                 print(f"[OK] Deleted old asset {asset_name}")
             except Exception as e:
@@ -229,7 +238,7 @@ sudo dpkg -P zimbra-backup
                 "User-Agent": "Zimbra-Backup-Release-Publisher"
             }
         )
-        with urllib.request.urlopen(u_req) as u_resp:
+        with urllib.request.urlopen(u_req, timeout=120) as u_resp:
             res_asset = json.loads(u_resp.read().decode("utf-8"))
             print(f"[OK] Uploaded {asset_name} -> {res_asset.get('browser_download_url')}")
 

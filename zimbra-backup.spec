@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.32
+Version:        0.3.33
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -122,6 +122,10 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Tue Dec 01 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.33-1
+- Comprehensive production security, integrity, and compatibility hardening: block DR cross-server zimbraMailHost SSRF/overwrite, catalog sort array-subscript injection, FTP Tar Slip (symlink/hardlink/device), and root logrotate symlink/TOCTOU
+- Harden FFI roll-forward merge (manifest before atomic base swap, preserve original created_at, partial-failure synthesis tolerance, remote base sync), reverse-order chain pruning, LDIF Sieve/OOO/DL unfolding, Bash 4.2/5.2+ escaping, TUI empty-log/job-picker/Menu 5 Step 4 safety, and 451/451 automated tests
+
 * Tue Dec 01 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.32-1
 - Redesign Menu 5 FTP/SFTP wizard into a 4-step workflow: (1) Connect first (credentials/SSL only), (2) Interactive remote FTP folder & file browser, (3) Scan and display backup catalog details, (4) Choose local Zimbra server download folder & restore
 

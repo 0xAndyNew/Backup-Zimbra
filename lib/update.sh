@@ -356,18 +356,28 @@ zb_update_acquire_op_lock() {
     if [[ ! -e "$ZB_LOCK_FILE" ]]; then
         if (( EUID == 0 )) && [[ "${ZB_UPDATE_SKIP_ROOT_CHECK:-0}" != "1" ]]; then
             if command -v runuser >/dev/null 2>&1; then
-                runuser -u "$ZB_ZIMBRA_USER" -- sh -c 'umask 077 && : > "$1"' _ "$ZB_LOCK_FILE" 2>/dev/null || return 1
+                runuser -u "$ZB_ZIMBRA_USER" -- sh -c 'umask 077 && : > "$1"' _ "$ZB_LOCK_FILE" 2>/dev/null || {
+                    zb_err "Failed creating lock file as user '$ZB_ZIMBRA_USER': $ZB_LOCK_FILE"
+                    return 1
+                }
             else
-                su -s /bin/sh "$ZB_ZIMBRA_USER" -c "umask 077 && : > $(printf '%q' "$ZB_LOCK_FILE")" 2>/dev/null || return 1
+                su -s /bin/sh "$ZB_ZIMBRA_USER" -c "umask 077 && : > $(printf '%q' "$ZB_LOCK_FILE")" 2>/dev/null || {
+                    zb_err "Failed creating lock file as user '$ZB_ZIMBRA_USER': $ZB_LOCK_FILE"
+                    return 1
+                }
             fi
         else
-            ( umask 077 && : > "$ZB_LOCK_FILE" ) || return 1
+            ( umask 077 && : > "$ZB_LOCK_FILE" ) || {
+                zb_err "Failed creating lock file: $ZB_LOCK_FILE"
+                return 1
+            }
         fi
     fi
 
-    [[ -f "$ZB_LOCK_FILE" && ! -L "$ZB_LOCK_FILE" ]] || { zb_err "Invalid lock file: $ZB_LOCK_FILE"; return 1; }
+    [[ -f "$ZB_LOCK_FILE" && ! -L "$ZB_LOCK_FILE" && ! -p "$ZB_LOCK_FILE" ]] || { zb_err "Invalid lock file: $ZB_LOCK_FILE"; return 1; }
     exec 9<"$ZB_LOCK_FILE" || { zb_err "Cannot open lock file: $ZB_LOCK_FILE"; return 1; }
     if ! flock -n 9; then
+        exec 9>&- 2>/dev/null || true
         zb_err "Another backup or restore operation is currently running (${ZB_LOCK_FILE} is locked). Wait for it to finish before updating."
         return 1
     fi
@@ -443,7 +453,7 @@ zb_update_install() (
             --connect-timeout 15 --max-time 30 \
             -A "zimbra-backup/${ZB_VERSION}" \
             -o "$sums_dl" \
-            "$ZB_UPD_SHA_URL" 2>/dev/null; then
+            "$ZB_UPD_SHA_URL" 9<&- 2>/dev/null; then
             expected_sha="$(zb_update_parse_sha256sums "$sums_dl" "$ZB_UPD_ASSET" || true)"
         fi
     fi
@@ -461,7 +471,7 @@ zb_update_install() (
         --connect-timeout 15 --max-time 600 \
         -A "zimbra-backup/${ZB_VERSION}" \
         -o "$pkg_file" \
-        "$ZB_UPD_ASSET_URL"; then
+        "$ZB_UPD_ASSET_URL" 9<&-; then
         zb_err "Failed to download ${ZB_UPD_ASSET_URL}."
         return 1
     fi
@@ -477,15 +487,18 @@ zb_update_install() (
     # Verify package name metadata and install ONLY this single package (no OS repo updates).
     local pkg_name=""
     if [[ "$ZB_UPD_FORMAT" == "rpm" ]]; then
-        pkg_name="$(rpm -qp --qf '%{NAME}\n' "$pkg_file" 2>/dev/null | head -n 1 || true)"
+        pkg_name="$(rpm -qp --qf '%{NAME}\n' "$pkg_file" 9<&- 2>/dev/null | head -n 1 || true)"
         [[ "$pkg_name" == "zimbra-backup" ]] || { zb_err "Unexpected RPM package name: '${pkg_name}'. Aborting."; return 1; }
         zb_info "Installing RPM package with rpm -Uvh (Zimbra services and OS packages untouched)..."
-        rpm -Uvh "$pkg_file" || { zb_err "rpm -Uvh failed."; return 1; }
+        rpm -Uvh "$pkg_file" 9<&- || { zb_err "rpm -Uvh failed."; return 1; }
     else
-        pkg_name="$(dpkg-deb -f "$pkg_file" Package 2>/dev/null | head -n 1 || true)"
+        pkg_name="$(dpkg-deb -f "$pkg_file" Package 9<&- 2>/dev/null | head -n 1 || true)"
         [[ "$pkg_name" == "zimbra-backup" ]] || { zb_err "Unexpected DEB package name: '${pkg_name}'. Aborting."; return 1; }
         zb_info "Installing DEB package with dpkg -i (Zimbra services and OS packages untouched)..."
-        dpkg -i "$pkg_file" || { zb_err "dpkg -i failed."; return 1; }
+        dpkg -i "$pkg_file" 9<&- || {
+            zb_err "dpkg -i failed. If dependencies are missing, run 'apt-get install -f' or 'dpkg --configure -a'."
+            return 1
+        }
     fi
 
     local after_ver=""
@@ -539,10 +552,17 @@ EOF
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
 
-    chk_dir="$(mktemp -d "${ZB_UPDATE_TMP_BASE}/zimbra-backup-check.XXXXXX" 2>/dev/null || mktemp -d "/tmp/zb-check.XXXXXX")" || {
-        zb_err "Failed to create temporary directory for update check."
-        return 1
-    }
+    if [[ -d "$ZB_UPDATE_TMP_BASE" && ! -L "$ZB_UPDATE_TMP_BASE" ]]; then
+        chk_dir="$(mktemp -d "${ZB_UPDATE_TMP_BASE}/zimbra-backup-check.XXXXXX" 2>/dev/null || mktemp -d "/tmp/zb-check.XXXXXX")" || {
+            zb_err "Failed to create temporary directory for update check."
+            return 1
+        }
+    else
+        chk_dir="$(mktemp -d "/tmp/zb-check.XXXXXX")" || {
+            zb_err "Failed to create temporary directory for update check."
+            return 1
+        }
+    fi
 
     local chk_rc=0
     zb_info "Checking GitHub Releases for the latest version..."
@@ -652,7 +672,7 @@ zb_tui_update_menu() {
             u_act="$(zb_trim "$u_act")"
             case "$u_act" in
                 1) break ;;
-                0|""|q) return 0 ;;
+                0|""|q|Q) return 0 ;;
                 *) zb_warn "Invalid selection." ;;
             esac
         done

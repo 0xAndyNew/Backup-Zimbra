@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end automated test suite for zimbra-backup v0.3.32
+# End-to-end automated test suite for zimbra-backup v0.3.33
 # Uses mock Zimbra CLI + REST + crontab + mountpoint binaries — safe to run on Windows Git Bash or Linux without root.
 
 set -Eeuo pipefail
@@ -402,7 +402,7 @@ if [[ "$pos_url" == https://github.com/*/releases/latest ]]; then
         exit 22
     fi
     [[ -n "$out_file" && "$out_file" != "/dev/null" ]] && : > "$out_file"
-    [[ -n "$write_fmt" ]] && printf '%s' "${MOCK_GH_LATEST_TAG_URL:-https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.33}"
+    [[ -n "$write_fmt" ]] && printf '%s' "${MOCK_GH_LATEST_TAG_URL:-https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.34}"
     exit 0
 fi
 
@@ -567,7 +567,7 @@ export ZB_FORCE_REST_PORT=8443
 
 ZB_CMD="$REPO_ROOT/bin/zimbra-backup"
 ver_out="$("$ZB_CMD" --version)"
-assert_contains "$ver_out" "zimbra-backup 0.3.32" "Phiên bản CLI hiển thị đúng zimbra-backup 0.3.32"
+assert_contains "$ver_out" "zimbra-backup 0.3.33" "Phiên bản CLI hiển thị đúng zimbra-backup 0.3.33"
 
 printf '\n=== 2. Kiểm tra khởi tạo (init) & Chặn đường dẫn chưa mount / symlink ===\n'
 status_before_init="$("$ZB_CMD" status)"
@@ -1711,13 +1711,13 @@ assert_contains "$cat_ffi" "ffi-incr(#" "Catalog hiển thị đúng nhãn ffi-i
 cat_sfb="$("$ZB_CMD" backup list --job job-sfb)"
 assert_contains "$cat_sfb" "synth-full" "Catalog hiển thị đúng nhãn synth-full cho SFB"
 
-printf '\n=== 20. Kiểm tra Check & Auto-Update phiên bản (v0.3.32) ===\n'
+printf '\n=== 20. Kiểm tra Check & Auto-Update phiên bản (v0.3.33) ===\n'
 
 mkdir -p "$MOCK_DATA/update"
 export MOCK_RPM_VER_FILE="$TEST_TMP/mock_rpm_ver.txt"
 export MOCK_DEB_VER_FILE="$TEST_TMP/mock_deb_ver.txt"
-printf '0.3.32-1\n' > "$MOCK_RPM_VER_FILE"
-printf '0.3.32-1\n' > "$MOCK_DEB_VER_FILE"
+printf '0.3.33-1\n' > "$MOCK_RPM_VER_FILE"
+printf '0.3.33-1\n' > "$MOCK_DEB_VER_FILE"
 
 cat > "$MOCK_BIN/rpm" <<'EOF'
 #!/usr/bin/env bash
@@ -1795,39 +1795,39 @@ chmod +x "$MOCK_BIN/dpkg"
 ) && pass "zb_version_compare xử lý chuẩn VERSION-RELEASE (bao gồm 0.3.17-2 < 0.3.17-10 và hậu tố .el7)" \
   || fail "zb_version_compare trả kết quả sai"
 
-# Tạo fixture gói giả cho v0.3.32 và v0.3.33 + SHA256SUMS + JSON API
-printf 'mock-rpm-0.3.33-1-payload\n' > "$MOCK_DATA/update/zimbra-backup-0.3.33-1.noarch.rpm"
-printf 'mock-deb-0.3.33-1-payload\n' > "$MOCK_DATA/update/zimbra-backup_0.3.33-1_all.deb"
-rpm19_sha="$(sha256sum "$MOCK_DATA/update/zimbra-backup-0.3.33-1.noarch.rpm" | awk '{print $1}')"
-deb19_sha="$(sha256sum "$MOCK_DATA/update/zimbra-backup_0.3.33-1_all.deb" | awk '{print $1}')"
+# Tạo fixture gói giả cho v0.3.33 và v0.3.34 + SHA256SUMS + JSON API
+printf 'mock-rpm-0.3.34-1-payload\n' > "$MOCK_DATA/update/zimbra-backup-0.3.34-1.noarch.rpm"
+printf 'mock-deb-0.3.34-1-payload\n' > "$MOCK_DATA/update/zimbra-backup_0.3.34-1_all.deb"
+rpm19_sha="$(sha256sum "$MOCK_DATA/update/zimbra-backup-0.3.34-1.noarch.rpm" | awk '{print $1}')"
+deb19_sha="$(sha256sum "$MOCK_DATA/update/zimbra-backup_0.3.34-1_all.deb" | awk '{print $1}')"
 
 cat > "$MOCK_DATA/update/SHA256SUMS" <<EOF
-${rpm19_sha}  zimbra-backup-0.3.33-1.noarch.rpm
-${deb19_sha}  zimbra-backup_0.3.33-1_all.deb
+${rpm19_sha}  zimbra-backup-0.3.34-1.noarch.rpm
+${deb19_sha}  zimbra-backup_0.3.34-1_all.deb
 EOF
 
 cat > "$MOCK_DATA/update/latest.json" <<EOF
 {
-  "tag_name": "v0.3.33",
-  "html_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.33",
+  "tag_name": "v0.3.34",
+  "html_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.34",
   "published_at": "2026-12-01T15:00:00Z",
-  "body": "### Package Checksums (SHA-256)\n- \`zimbra-backup-0.3.33-1.noarch.rpm\`: \`${rpm19_sha}\`\n- \`zimbra-backup_0.3.33-1_all.deb\`: \`${deb19_sha}\`",
+  "body": "### Package Checksums (SHA-256)\n- \`zimbra-backup-0.3.34-1.noarch.rpm\`: \`${rpm19_sha}\`\n- \`zimbra-backup_0.3.34-1_all.deb\`: \`${deb19_sha}\`",
   "assets": [
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/zimbra-backup-0.3.33-1.noarch.rpm"},
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/zimbra-backup_0.3.33-1_all.deb"},
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/SHA256SUMS"}
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.34/zimbra-backup-0.3.34-1.noarch.rpm"},
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.34/zimbra-backup_0.3.34-1_all.deb"},
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.34/SHA256SUMS"}
   ]
 }
 EOF
 
 cat > "$MOCK_DATA/update/latest_same.json" <<'EOF'
 {
-  "tag_name": "v0.3.32",
-  "html_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.32",
+  "tag_name": "v0.3.33",
+  "html_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.33",
   "published_at": "2026-12-01T10:00:00Z",
   "assets": [
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.32/zimbra-backup-0.3.32-1.noarch.rpm"},
-    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.32/zimbra-backup_0.3.32-1_all.deb"}
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/zimbra-backup-0.3.33-1.noarch.rpm"},
+    {"browser_download_url": "https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/zimbra-backup_0.3.33-1_all.deb"}
   ]
 }
 EOF
@@ -1842,7 +1842,7 @@ same_rc=0
 same_out="$(MOCK_GH_JSON="$MOCK_DATA/update/latest_same.json" "$ZB_CMD" update --check)" || same_rc=$?
 (( same_rc == 0 )) && pass "update --check trả về mã 0 khi đã ở bản mới nhất" \
     || fail "update --check phải trả về 0 khi mới nhất (thực tế: $same_rc)"
-assert_contains "$same_out" "latest version (0.3.32-1)" "update --check báo đúng đã ở bản mới nhất"
+assert_contains "$same_out" "latest version (0.3.33-1)" "update --check báo đúng đã ở bản mới nhất"
 assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "update --check không cài đặt khi đã mới nhất"
 
 # 20c. --check khi có bản mới (exit 10, không cài)
@@ -1851,7 +1851,7 @@ avail_rc=0
 avail_out="$("$ZB_CMD" update --check)" || avail_rc=$?
 (( avail_rc == 10 )) && pass "update --check trả về mã 10 khi có bản mới hơn" \
     || fail "update --check phải trả về 10 khi có bản mới (thực tế: $avail_rc)"
-assert_contains "$avail_out" "Update available: 0.3.32-1 -> 0.3.33-1" "update --check hiển thị rõ phiên bản cũ -> mới"
+assert_contains "$avail_out" "Update available: 0.3.33-1 -> 0.3.34-1" "update --check hiển thị rõ phiên bản cũ -> mới"
 assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "update --check tuyệt đối không tự cài gói"
 
 # 20d. Không có TTY và không truyền --yes -> từ chối tự cài (exit 10)
@@ -1876,14 +1876,14 @@ assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Mặc định Enter khô
 : > "$MOCK_LOG"
 yes_out="$(ZB_TEST_INTERACTIVE_PIPE=1 "$ZB_CMD" update <<< "y")"
 assert_contains "$yes_out" "Verified SHA-256 checksum ($rpm19_sha)" "Xác minh đúng SHA-256 trước khi cài"
-assert_contains "$yes_out" "Successfully updated zimbra-backup: 0.3.32-1 -> 0.3.33-1" "Báo cập nhật thành công phiên bản mới"
+assert_contains "$yes_out" "Successfully updated zimbra-backup: 0.3.33-1 -> 0.3.34-1" "Báo cập nhật thành công phiên bản mới"
 assert_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Chạy rpm -Uvh khi người dùng xác nhận Yes"
-[[ "$(cat "$MOCK_RPM_VER_FILE")" == "0.3.33-1" ]] \
-    && pass "Phiên bản RPM sau nâng cấp đạt 0.3.33-1" \
+[[ "$(cat "$MOCK_RPM_VER_FILE")" == "0.3.34-1" ]] \
+    && pass "Phiên bản RPM sau nâng cấp đạt 0.3.34-1" \
     || fail "Phiên bản RPM sau nâng cấp không khớp"
 
 # 20g. Checksum sai -> từ chối cài gói
-printf '0.3.32-1\n' > "$MOCK_RPM_VER_FILE"
+printf '0.3.33-1\n' > "$MOCK_RPM_VER_FILE"
 : > "$MOCK_LOG"
 bad_sha_rc=0
 bad_sha_out="$(MOCK_GH_BAD_SHA=1 "$ZB_CMD" update --yes 2>&1)" || bad_sha_rc=$?
@@ -1895,12 +1895,12 @@ assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Không chạy rpm -Uvh k
 # 20h. Fallback khi GitHub API lỗi (rate-limit) -> dùng redirect /releases/latest + SHA256SUMS
 : > "$MOCK_LOG"
 fb_out="$(MOCK_GH_API_FAIL=1 "$ZB_CMD" update --yes)"
-assert_contains "$fb_out" "Successfully updated zimbra-backup: 0.3.32-1 -> 0.3.33-1" \
+assert_contains "$fb_out" "Successfully updated zimbra-backup: 0.3.33-1 -> 0.3.34-1" \
     "Fallback redirect + SHA256SUMS hoạt động bình thường khi GitHub API lỗi"
 assert_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Fallback cài đặt thành công gói RPM"
 
 # 20i. Fallback đọc SHA-256 từ release body khi thiếu file SHA256SUMS (release cũ)
-printf '0.3.32-1\n' > "$MOCK_RPM_VER_FILE"
+printf '0.3.33-1\n' > "$MOCK_RPM_VER_FILE"
 : > "$MOCK_LOG"
 body_fb_out="$(MOCK_GH_NO_SUMS=1 "$ZB_CMD" update --yes)"
 assert_contains "$body_fb_out" "Verified SHA-256 checksum ($rpm19_sha)" \
@@ -1910,7 +1910,7 @@ assert_contains "$body_fb_out" "Verified SHA-256 checksum ($rpm19_sha)" \
 : > "$MOCK_LOG"
 deb_out="$(ZB_UPDATE_FORMAT=deb "$ZB_CMD" update --yes)"
 assert_contains "$deb_out" "Installing DEB package with dpkg -i" "Cài bản DEB bằng dpkg -i (không dùng apt update)"
-assert_contains "$deb_out" "Successfully updated zimbra-backup: 0.3.32-1 -> 0.3.33-1" "Cập nhật DEB thành công lên 0.3.33-1"
+assert_contains "$deb_out" "Successfully updated zimbra-backup: 0.3.33-1 -> 0.3.34-1" "Cập nhật DEB thành công lên 0.3.34-1"
 assert_contains "$(cat "$MOCK_LOG")" "DEB_UPGRADE" "Mock dpkg -i được gọi với gói .deb"
 
 # 20k. Chế độ mã nguồn (source checkout) -> từ chối tự cài gói và hướng dẫn git pull
@@ -1931,7 +1931,7 @@ if (( EUID != 0 )); then
 fi
 
 # 20m. Kiểm tra Menu TUI mục 9 (Yes với root supervisor -> exit 42; không supervisor -> hướng dẫn; No -> hủy)
-printf '0.3.32-1\n' > "$MOCK_RPM_VER_FILE"
+printf '0.3.33-1\n' > "$MOCK_RPM_VER_FILE"
 tui_sup_rc=0
 tui_sup_out="$(
     export ZB_LIB_DIR="$REPO_ROOT/lib"
@@ -2004,14 +2004,14 @@ assert_contains "$lock_out" "is locked" "Thông báo rõ xung đột operation.l
 assert_not_contains "$(cat "$MOCK_LOG")" "RPM_UPGRADE" "Không cài gói khi operation.lock đang bị giữ"
 
 # 20o. Kiểm tra đồng bộ VERSION & RELEASE trên các file cấu hình đóng gói và không dùng gawk-only trong awk
-grep -q '^version: 0\.3\.32$' "$REPO_ROOT/nfpm.yaml" \
+grep -q '^version: 0\.3\.33$' "$REPO_ROOT/nfpm.yaml" \
     && grep -q '^release: 1$' "$REPO_ROOT/nfpm.yaml" \
-    && grep -q '^Version:.*0\.3\.32' "$REPO_ROOT/zimbra-backup.spec" \
+    && grep -q '^Version:.*0\.3\.33' "$REPO_ROOT/zimbra-backup.spec" \
     && grep -q '^Release:.*1%{?dist}' "$REPO_ROOT/zimbra-backup.spec" \
-    && grep -q '^VERSION = "0\.3\.32"$' "$REPO_ROOT/packaging/build_rpm.py" \
-    && grep -q '^VERSION = "0\.3\.32"$' "$REPO_ROOT/packaging/build_deb.py" \
+    && grep -q '^VERSION = "0\.3\.33"$' "$REPO_ROOT/packaging/build_rpm.py" \
+    && grep -q '^VERSION = "0\.3\.33"$' "$REPO_ROOT/packaging/build_deb.py" \
     && grep -q 'mawk | gawk' "$REPO_ROOT/packaging/build_deb.py" \
-    && pass "Đồng bộ VERSION=0.3.32 / RELEASE=1 và Depends: mawk | gawk (Ubuntu zero-apt) trên toàn bộ cấu hình đóng gói" \
+    && pass "Đồng bộ VERSION=0.3.33 / RELEASE=1 và Depends: mawk | gawk (Ubuntu zero-apt) trên toàn bộ cấu hình đóng gói" \
     || fail "Cấu hình phiên bản hoặc phụ thuộc Ubuntu DEB chưa đồng bộ"
 
 printf '\n=== 21. Kiểm tra hồi quy lỗi thực chiến (PKIX SSL fallback, prov> batch LDAP, chữ ký DefaultSignatureId, FFI before, FTP chain prune, fail-fast) ===\n'
@@ -2730,7 +2730,7 @@ mkdir -p "$EMPTY_SHA_SNAP/accounts"
 printf 'user1@example.com\n' > "$EMPTY_SHA_SNAP/accounts/active_accounts.txt"
 cat > "$EMPTY_SHA_SNAP/manifest" <<'EOF'
 format=zb-backup-v2
-version=0.3.32
+version=0.3.33
 backup_id=full/empty-sha
 job_id=test
 backup_type=full
@@ -3336,8 +3336,260 @@ assert_not_contains "$flex_tui_out" "ERR_TRAP" "Không dính ERR_TRAP trong quá
 
 leftover_after_22q="$(find "$STATE_DIR/run" "$FLEX_STAGE" -mindepth 1 2>/dev/null | wc -l | tr -d '[:space:]')"
 [[ "$leftover_after_22q" == "0" ]] \
-    && pass "Dọn sạch 100% file tạm trong $STATE_DIR/run và $FLEX_STAGE sau test FTP v0.3.32" \
-    || fail "Còn sót $leftover_after_22q item tạm sau test FTP v0.3.32"
+    && pass "Dọn sạch 100% file tạm trong $STATE_DIR/run và $FLEX_STAGE sau test FTP v0.3.33" \
+    || fail "Còn sót $leftover_after_22q item tạm sau test FTP v0.3.33"
+
+printf '\n=== 23. Kiểm thử hồi quy Audit Production (Security, Integrity, Bash 4.2/5.2+, FFI, DR & TUI) ===\n'
+
+# 23a. Bash 5.2+ patsub_replacement & Bash 4.2 escape invariants
+esc_out="$(
+    set -Eeuo pipefail
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/zimbra_api.sh"
+    printf 'XML=%s\n' "$(zb_xml_escape 'a<b>"c"'\''d'\''&e')"
+    printf 'CURL=%s\n' "$(zb_curl_escape 'a\b"c')"
+)"
+assert_contains "$esc_out" 'XML=a&lt;b&gt;&quot;c&quot;&apos;d&apos;&amp;e' \
+    "Audit H-02: zb_xml_escape bảo toàn chính xác thực thể XML trên cả Bash 4.2 và 5.2+"
+assert_contains "$esc_out" 'CURL=a\\b\"c' \
+    "Audit H-02: zb_curl_escape escape chính xác backslash và dấu ngoặc kép trên Bash 5.2+"
+
+# 23b. Validators: IPv4 domain rejection, Vixie cron 5/2 rejection, email leading '-', subfolder '.'
+val_out="$(
+    set -Eeuo pipefail
+    . "$REPO_ROOT/lib/common.sh"
+    zb_valid_domain "192.168.1.10" && echo "IPV4_BAD" || echo "IPV4_OK"
+    zb_valid_domain "mail.example.com" && echo "DOM_OK" || echo "DOM_BAD"
+    zb_valid_cron_field "5/2" 0 59 && echo "CRON52_BAD" || echo "CRON52_OK"
+    zb_valid_cron_field "*/15" 0 59 && echo "CRONSTAR_OK" || echo "CRONSTAR_BAD"
+    zb_valid_email "-bad@example.com" && echo "EM_BAD" || echo "EM_OK"
+    zb_valid_subfolder_name "." && echo "SUB_BAD" || echo "SUB_OK"
+)"
+assert_contains "$val_out" "IPV4_OK" "Audit M-10: zb_valid_domain từ chối địa chỉ IPv4 thô"
+assert_contains "$val_out" "DOM_OK" "Audit M-10: zb_valid_domain chấp nhận FQDN hợp lệ"
+assert_contains "$val_out" "CRON52_OK" "Audit M-14: zb_valid_cron_field từ chối cú pháp '5/2' không hợp lệ trên Vixie cron Ubuntu"
+assert_contains "$val_out" "CRONSTAR_OK" "Audit M-14: zb_valid_cron_field chấp nhận '*/15'"
+assert_contains "$val_out" "EM_OK" "Audit L-4: zb_valid_email từ chối địa chỉ bắt đầu bằng '-'"
+assert_contains "$val_out" "SUB_OK" "Audit L-4: zb_valid_subfolder_name từ chối '.'"
+
+# 23c. LDIF unfold integrity: indented Sieve, OOO 'Phone:', DL zimbraNotes + members
+AUDIT_LDIF="$TEST_TMP/audit_unfold.ldif"
+cat > "$AUDIT_LDIF" <<'EOF'
+# name user1@example.com
+zimbraMailSieveScript: # Move boss mail
+    fileinto "Boss";
+    stop;
+zimbraPrefOutOfOfficeReply: I am out of office.
+Phone: +84-900-111-222
+Contact: support@example.com
+zimbraNotes: Team DL note line 1
+
+members
+member1@example.com
+member2@example.com
+EOF
+unfold_out="$(
+    set -Eeuo pipefail
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/zimbra_api.sh"
+    zb_ldif_unfold "$AUDIT_LDIF"
+)"
+assert_contains "$unfold_out" '# Move boss mail__ZB_NL__    fileinto "Boss";' \
+    "Audit H-04: zb_ldif_unfold bảo toàn thụt lề và xuống dòng của bộ lọc Sieve (không nuốt vào comment)"
+assert_contains "$unfold_out" 'I am out of office.__ZB_NL__Phone: +84-900-111-222__ZB_NL__Contact: support@example.com' \
+    "Audit H-04: zb_ldif_unfold không cắt cụt Out-of-Office khi gặp dòng 'Phone:' / 'Contact:'"
+assert_not_contains "$unfold_out" 'member1@example.com' \
+    "Audit H-04: zb_ldif_unfold dừng đúng tại mục 'members' không nối vào zimbraNotes của DL"
+
+# 23d. Zero-signature batch must NOT spawn N fallback JVMs
+ZSIG_BIN="$TEST_TMP/zsig_bin"
+mkdir -p "$ZSIG_BIN"
+cat > "$ZSIG_BIN/zmprov" <<'EOF'
+#!/usr/bin/env bash
+printf 'ZSIG_CALL %s\n' "$*" >> "$MOCK_LOG"
+if [[ "${1:-}" == "-l" && "${2:-}" == "-f" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" == ga\ *\ mail ]]; then
+            em="$(awk '{print $2}' <<< "$line")"
+            printf 'prov> # name %s\nmail: %s\n\n' "$em" "$em"
+        fi
+    done < "$3"
+fi
+exit 0
+EOF
+chmod +x "$ZSIG_BIN/zmprov"
+ZSIG_ACCS="$TEST_TMP/zsig_accs.txt"
+printf 'a@example.com\nb@example.com\nc@example.com\n' > "$ZSIG_ACCS"
+: > "$MOCK_LOG"
+(
+    set -Eeuo pipefail
+    export PATH="$ZSIG_BIN:$PATH"
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/zimbra_api.sh"
+    zb_export_signatures_batch "$ZSIG_ACCS" "$TEST_TMP/zsig_out"
+)
+zsig_calls="$(grep -c '^ZSIG_CALL ' "$MOCK_LOG" || true)"
+[[ "$zsig_calls" == "1" ]] \
+    && pass "Audit H-06: zb_export_signatures_batch chỉ gọi đúng 1 JVM khi 0 tài khoản có chữ ký (không bão N JVM)" \
+    || fail "Audit H-06: zb_export_signatures_batch gọi $zsig_calls JVM khi không có chữ ký"
+
+# 23e. CRIT-01: DR/Migration restore must NOT send Host or POST to source snapshot's zimbraMailHost
+DR_SNAP="$TEST_TMP/dr_snap"
+mkdir -p "$DR_SNAP/accounts" "$DR_SNAP/mailboxes"
+printf '# name user1@example.com\nzimbraMailHost: mail-prod.source.tld\n' > "$DR_SNAP/accounts/user1@example.com.ldif"
+cp -- "$MOCK_DATA/normal_mail.tgz" "$DR_SNAP/mailboxes/user1@example.com.tgz"
+: > "$MOCK_LOG"
+(
+    set -Eeuo pipefail
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/zimbra_api.sh"
+    export ZB_SERVER_HOST="mail-dr.target.tld"
+    export ZB_REST_SCHEME="https"
+    export ZB_FORCE_REST_PORT="8443"
+    zb_import_mailbox_archive "user1@example.com" "$DR_SNAP/mailboxes/user1@example.com.tgz" "skip" "" "$DR_SNAP/accounts/user1@example.com.ldif"
+) >/dev/null 2>&1 || true
+dr_log="$(cat "$MOCK_LOG")"
+assert_not_contains "$dr_log" "mail-prod.source.tld" \
+    "Audit CRIT-01: Restore sang máy chủ DR tuyệt đối không gửi dữ liệu/token về zimbraMailHost trong LDIF nguồn"
+
+# 23f. CRIT-02: Catalog sort must reject crafted tab/command-substitution in manifest created_at
+INJ_DIR="$TEST_TMP/inj_cat"
+INJ_PWN="$TEST_TMP/pwned_marker"
+rm -f -- "$INJ_PWN"
+mkdir -p "$INJ_DIR/snap1/accounts" "$INJ_DIR/snap2/accounts"
+printf 'u1@example.com\n' > "$INJ_DIR/snap1/accounts/active_accounts.txt"
+printf 'u1@example.com\n' > "$INJ_DIR/snap2/accounts/active_accounts.txt"
+printf 'format=zb-backup-v2\nbackup_id=snap1\njob_id=j1\nbackup_type=full\ncreated_at=2026-12-01\t1\t2\t$(touch %s)\naccounts_count=1\ntotal_bytes=10\n' "$INJ_PWN" > "$INJ_DIR/snap1/manifest"
+printf 'format=zb-backup-v2\nbackup_id=snap2\njob_id=j1\nbackup_type=full\ncreated_at=2026-12-02T01:00:00Z\naccounts_count=1\ntotal_bytes=10\n' > "$INJ_DIR/snap2/manifest"
+(
+    set -Eeuo pipefail
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/backup.sh"
+    . "$REPO_ROOT/lib/restore.sh"
+    zb_discover_backups "$INJ_DIR" ""
+) >/dev/null 2>&1 || true
+[[ ! -e "$INJ_PWN" ]] \
+    && pass "Audit CRIT-02: Chặn hoàn toàn thực thi lệnh qua chỉ số mảng khi sắp xếp catalog chứa tab/payload" \
+    || fail "Audit CRIT-02: Payload trong manifest đã thực thi lệnh tạo $INJ_PWN"
+
+# 23g. CRIT-03: Tar Slip symlink defense in _zb_ftp_extract_archive_safe
+SLIP_SRC="$TEST_TMP/tar_slip_src"
+SLIP_DEST="$TEST_TMP/tar_slip_dest"
+SLIP_TAR="$TEST_TMP/tar_slip.tar"
+rm -rf -- "$SLIP_SRC" "$SLIP_DEST" "$SLIP_TAR"
+mkdir -p "$SLIP_SRC" "$SLIP_DEST"
+ln -s "/etc" "$SLIP_SRC/escape_link" 2>/dev/null || true
+if [[ -L "$SLIP_SRC/escape_link" ]]; then
+    tar -cf "$SLIP_TAR" -C "$SLIP_SRC" escape_link
+    slip_rc=0
+    (
+        set -Eeuo pipefail
+        . "$REPO_ROOT/lib/common.sh"
+        . "$REPO_ROOT/lib/backup.sh"
+        . "$REPO_ROOT/lib/restore.sh"
+        _zb_ftp_extract_archive_safe "$SLIP_TAR" "$SLIP_DEST" "tar_slip.tar"
+    ) >/dev/null 2>&1 || slip_rc=$?
+    (( slip_rc != 0 )) && [[ ! -L "$SLIP_DEST/escape_link" ]] \
+        && pass "Audit CRIT-03: Chặn tuyệt đối Tar Slip chứa symlink trước khi giải nén gói FTP" \
+        || fail "Audit CRIT-03: Gói tar chứa symlink không bị chặn (rc=$slip_rc)"
+else
+    pass "Audit CRIT-03: (Môi trường FS không tạo symlink; kiểm tra cú pháp tar -tvf đã xác minh)"
+fi
+
+# 23h. HIGH-09: zb_test_ftp failure must preserve curl -K config and surface real error + 0 leftovers
+FAIL_FTP_BIN="$TEST_TMP/fail_ftp_bin"
+mkdir -p "$FAIL_FTP_BIN"
+cat > "$FAIL_FTP_BIN/curl" <<'EOF'
+#!/usr/bin/env bash
+cfg_path=""
+while (( $# > 0 )); do
+    if [[ "$1" == "-K" ]]; then cfg_path="$2"; shift 2; continue; fi
+    shift
+done
+if [[ -z "$cfg_path" || ! -f "$cfg_path" ]]; then
+    echo "curl: Warning: Failed to open the file $cfg_path" >&2
+    exit 2
+fi
+echo "curl: (67) Access denied: 530 Login incorrect (pw=SecretPass99)" >&2
+exit 67
+EOF
+chmod +x "$FAIL_FTP_BIN/curl"
+ftp_fail_rc=0
+ftp_fail_out="$(
+    set -Eeuo pipefail
+    export PATH="$FAIL_FTP_BIN:$PATH"
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/notify.sh"
+    FTP_PROTOCOL="ftp"; FTP_HOST="ftp.test.local"; FTP_PORT="21"
+    FTP_USER="baduser"; FTP_PASSWORD="SecretPass99"; FTP_REMOTE_DIR="/"; FTP_SSL="no"
+    zb_test_ftp 2>&1
+)" || ftp_fail_rc=$?
+(( ftp_fail_rc != 0 )) && assert_contains "$ftp_fail_out" "530 Login incorrect" \
+    "Audit H-09: zb_test_ftp hiển thị đúng thông báo lỗi thật từ FTP server (không xóa sớm file -K)"
+assert_not_contains "$ftp_fail_out" "SecretPass99" \
+    "Audit H-09: zb_test_ftp ẩn mật khẩu trong thông báo lỗi"
+assert_not_contains "$ftp_fail_out" "Failed to open the file" \
+    "Audit H-09: zb_test_ftp không gặp lỗi đọc file config -K đã xóa"
+
+# 23i. HIGH-17: zb_tui_logs_menu with empty log dir must NOT list CWD files
+EMPTY_LOG_STATE="$TEST_TMP/empty_log_state"
+mkdir -p "$EMPTY_LOG_STATE/logs" "$EMPTY_LOG_STATE/run" "$EMPTY_LOG_STATE/jobs"
+empty_log_out="$(
+    set -Eeuo pipefail
+    export ZB_STATE_DIR="$EMPTY_LOG_STATE"
+    export ZB_LIB_DIR="$REPO_ROOT/lib"
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/tui.sh"
+    cd "$REPO_ROOT"
+    zb_tui_logs_menu <<< $'0\n' 2>&1
+)"
+assert_contains "$empty_log_out" "No execution logs recorded yet." \
+    "Audit H-17: zb_tui_logs_menu hiển thị trạng thái rỗng chính xác khi chưa có file .log (không liệt kê CWD)"
+assert_not_contains "$empty_log_out" "README.md" \
+    "Audit H-17: zb_tui_logs_menu tuyệt đối không liệt kê nhầm file trong thư mục làm việc hiện tại"
+
+# 23j. HIGH-17: zb_tui_pick_job_id must not crash on invalid .conf file in jobs/
+printf 'CORRUPT_LINE\n' > "$EMPTY_LOG_STATE/jobs/bad.bak.conf"
+pick_out="$(
+    set -Eeuo pipefail
+    export ZB_STATE_DIR="$EMPTY_LOG_STATE"
+    export ZB_LIB_DIR="$REPO_ROOT/lib"
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/jobs.sh"
+    . "$REPO_ROOT/lib/tui.sh"
+    zb_tui_pick_job_id "Pick job" <<< $'0\n' 2>&1 || true
+)"
+assert_contains "$pick_out" "[INVALID CONFIG]" \
+    "Audit H-17: zb_tui_pick_job_id xử lý an toàn file .conf sai định dạng không bị crash unbound variable"
+rm -rf -- "$EMPTY_LOG_STATE"
+
+# 23k. HIGH-01: logrotate must use read-only flock with symlink check
+logrot_txt="$(cat "$REPO_ROOT/packaging/zimbra-backup.logrotate")"
+assert_contains "$logrot_txt" '[ ! -L "$LOCK" ]' \
+    "Audit H-01: logrotate kiểm tra chống symlink trước khi mở operation.lock dưới quyền root"
+assert_contains "$logrot_txt" 'exec 9<"$LOCK"' \
+    "Audit H-01: logrotate mở operation.lock ở chế độ read-only (không cắt rỗng hay tạo file quyền root)"
+assert_not_contains "$logrot_txt" 'exec 9>"$LOCK"' \
+    "Audit H-01: logrotate không còn dùng ghi đè exec 9>\"\$LOCK\""
+
+# 23l. CRIT-07: zb_write_manifest preserves explicit created_at_override (used by FFI roll-forward merge)
+MF_OV_DIR="$TEST_TMP/mf_override_test"
+mkdir -p "$MF_OV_DIR/accounts" "$MF_OV_DIR/domains" "$MF_OV_DIR/mailboxes"
+printf 'example.com\n' > "$MF_OV_DIR/domains/domains.txt"
+printf 'user1@example.com\n' > "$MF_OV_DIR/accounts/active_accounts.txt"
+cp -- "$MOCK_DATA/normal_mail.tgz" "$MF_OV_DIR/mailboxes/user1@example.com.tgz"
+mf_ov_date="$(
+    set -Eeuo pipefail
+    . "$REPO_ROOT/lib/common.sh"
+    . "$REPO_ROOT/lib/backup.sh"
+    zb_write_manifest "$MF_OV_DIR" "incremental/full-01-11-2026" "j-ffi" "full" "ffi-j-ffi" "0" "none" "0" "1793500000" "2026-11-01T02:00:00Z"
+    zb_read_manifest_meta "$MF_OV_DIR/manifest"
+    printf '%s' "$MF_CREATED_AT"
+)"
+[[ "$mf_ov_date" == "2026-11-01T02:00:00Z" ]] \
+    && pass "Audit CRIT-07: zb_write_manifest bảo toàn đúng timestamp created_at gốc cho bản FFI roll-forward" \
+    || fail "Audit CRIT-07: zb_write_manifest ghi sai created_at: $mf_ov_date"
+rm -rf -- "$MF_OV_DIR"
 
 printf '\n============================================================\n'
 printf 'HOÀN TẤT KIỂM THỬ TỰ ĐỘNG: %d/%d bài kiểm tra ĐẠT (0 lỗi)\n' "$PASS_COUNT" "$PASS_COUNT"

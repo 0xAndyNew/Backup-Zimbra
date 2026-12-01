@@ -1,4 +1,4 @@
-# Zimbra Backup & Restore (`zimbra-backup` v0.3.32)
+# Zimbra Backup & Restore (`zimbra-backup` v0.3.33)
 
 [![Release](https://img.shields.io/github/v/release/0xAndyNew/Backup-Zimbra?color=brightgreen&label=Release)](https://github.com/0xAndyNew/Backup-Zimbra/releases)
 [![CI](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml)
@@ -8,7 +8,7 @@
 [![Packages](https://img.shields.io/badge/Packages-RPM_%7C_DEB-success.svg)]()
 [![Bash](https://img.shields.io/badge/Bash-4.2%2B-lightgrey.svg)]()
 [![Encoding](https://img.shields.io/badge/Encoding-100%25_Pure_7--bit_ASCII-brightgreen.svg)]()
-[![Tests](https://img.shields.io/badge/Tests-426%2F426_Passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-451%2F451_Passing-brightgreen.svg)]()
 
 > 🌐 **[English Documentation](README_EN.md)** | **[Tài liệu Tiếng Việt](README.md)** | **[Hướng dẫn sử dụng chi tiết (VI)](HUONG_DAN_SU_DUNG.md)**
 
@@ -22,13 +22,13 @@ Works for both **Fresh Installation** and **Upgrading** from an older release (a
 
 ### 1. On RHEL / CentOS / Rocky Linux / AlmaLinux (7, 8, 9):
 ```bash
-curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.32/zimbra-backup-0.3.32-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
+curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/zimbra-backup-0.3.33-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
 ```
 *(Installs only the single RPM package directly via `rpm -Uvh`; never refreshes OS repos or triggers any system-wide updates).*
 
 ### 2. On Ubuntu 18.04 / 20.04 / 22.04 LTS (Debian):
 ```bash
-curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.32/zimbra-backup_0.3.32-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
+curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.33/zimbra-backup_0.3.33-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
 ```
 *(Never run `apt update` or OS updates on Zimbra servers; starting from v0.3.18 the DEB depends only on `mawk | gawk`, pre-installed on Ubuntu, so `dpkg -i` succeeds immediately with zero `apt` invocations).*
 
@@ -65,7 +65,7 @@ sudo dpkg -P zimbra-backup
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.32) - mail.domain.com
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.33) - mail.domain.com
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -76,7 +76,7 @@ sudo dpkg -P zimbra-backup
   4) Restore from Disk         (Select Directory: Restore Full or Account)
   5) Restore from FTP / SFTP   (Download & Restore from Remote Server)
   6) Backup Catalog & Verify   (Job Snapshots, Search Users, SHA-256)
-  7) Global Settings & Alerts  (Storage, Disk Limits, Alerts)
+  7) Global Settings & Alerts  (Storage Paths, Disk Limits, Telegram)
   8) View Logs
   9) Check for Updates         (Compare with latest GitHub release)
  10) System Health Check       (Read-only safety & SSL/disk doctor)
@@ -89,7 +89,7 @@ Select [0-10]:
 
 ## 📊 Feature Comparison Matrix
 
-| Core Feature | Generic Shell Scripts | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.32 |
+| Core Feature | Generic Shell Scripts | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.33 |
 |---|:---:|:---:|:---:|
 | **License Cost** | Free | High Annual Subscription | **100% Free & Open Source (MIT)** |
 | **Native Packages** | ❌ None (scattered files) | Included | **✅ Native RPM & DEB packages** |
@@ -111,7 +111,7 @@ Select [0-10]:
 
 ---
 
-## 🌟 Highlights in Version v0.3.32
+## 🌟 Highlights in Version v0.3.33
 
 1. **Streamlined TUI Menu 4 (Restore from Disk) & 4-Step Menu 5 (Restore from FTP / SFTP)**:
    - **Restore from Disk (`Menu 4`)**: Removes the multi-option config submenu — directly pick any local/mounted directory (`NAS`, `USB`, `full`, `incremental`, `account`, or legacy folders), then choose **Restore Full** or **Select Specific Account(s)** (with keyword filter and `1-3` range selection).
@@ -119,14 +119,14 @@ Select [0-10]:
 2. **1-Touch Ad-hoc Account Backup & Restore (`Menu 2 -> 3` & `Menu 3 -> Restore Account`)**:
    - **Ad-hoc Backup (`Menu 2 -> 3`)**: Press Enter to list all live Zimbra accounts (excluding system/DL entries), filter by keyword/domain, and select by numbers/ranges (`1,3,5` or `1-3`).
    - **Ad-hoc Restore (`Menu 3`)**: Select numbered **`<N>) Restore Account`** (`/home/backup/account`) directly inside Menu 3 with automatic single-account selection while keeping destination redirect, conflict mode, and dry-run prompts.
-2. **Zero-Impact Live Mail Server Protection & Full LDAP Batching**:
+3. **Zero-Impact Live Mail Server Protection & Full LDAP Batching**:
    - Consolidates Domain (`gd`), Distribution List (`gdl`), Account (`ga`), Signature (`gsig`), and port configuration lookups into single `zmprov -l -f` batches; batches multi-account/multi-DL LDAP restore writes (`zb_zmprov_batch`) and uses zero-JVM `curl` SOAP `CreateFolderRequest` for `--mode subfolder`.
    - Caches Java PKIX SSL broken state across token refreshes so failing `zmsoap` JVMs are never respawned, works seamlessly on expired-SSL and HTTP-only (`8080/80`) servers, and enforces free-space safety floors when sharing `/opt/zimbra` storage.
-2. **Partial-Failure Tolerance & Self-Healing Incremental Chains**:
+4. **Partial-Failure Tolerance & Self-Healing Incremental Chains**:
    - If 1-2 individual mailboxes fail locally (e.g., `maintenance` mode) or are deleted mid-run (`NO_SUCH_ACCOUNT`), all healthy account backups are safely preserved, `[WARN]` alerts report the exact failed accounts, and subsequent incremental runs automatically export a `Full` archive for those accounts (as well as any newly created accounts).
-3. **Built-in Non-Intrusive Health Diagnostics (`zimbra-backup doctor`)**:
+5. **Built-in Non-Intrusive Health Diagnostics (`zimbra-backup doctor`)**:
    - Performs a 100% read-only audit across runtime priority tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` partition isolation, Zimbra crontab markers, and lock/staging hygiene.
-4. **Built-in Self-Update (`TUI Option 9` & `zimbra-backup update`)**:
+6. **Built-in Self-Update (`TUI Option 9` & `zimbra-backup update`)**:
    - Retains GitHub Releases version check & verified self-update (`[y/N]` prompt + SHA-256), Ubuntu Zero-APT (`mawk | gawk`) compatibility, and 100% pure 7-bit ASCII / Unix LF across all 16 packaged files.
 
 ---
@@ -244,7 +244,7 @@ sudo zimbra-backup update
 
 ## 🛠️ Building from Source & Testing
 
-Execute end-to-end automated test suite (306 tests):
+Execute end-to-end automated test suite (`tests/run_tests.sh`):
 ```bash
 bash tests/run_tests.sh
 ```

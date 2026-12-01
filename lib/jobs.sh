@@ -37,9 +37,19 @@ zb_job_reset_defaults() {
     FTP_PASSWORD=""
     FTP_REMOTE_DIR="/"
     FTP_SSL="no"
+    FTP_VERIFY_SSL="no"
     FTP_KEEP_COUNT="7"            # remote archives kept on FTP/SFTP (independent of local KEEP_COUNT)
     CREATED_AT=""
     UPDATED_AT=""
+}
+
+zb_normalize_backup_type() {
+    case "${1:-full}" in
+        forever_incremental|forever-forward-incremental|ffi) printf 'forever_incremental' ;;
+        synthetic_full|synthetic-full|sfb) printf 'synthetic_full' ;;
+        standard_incremental|standard-incremental) printf 'incremental' ;;
+        *) printf '%s' "${1:-full}" ;;
+    esac
 }
 
 zb_job_file() {
@@ -272,7 +282,8 @@ zb_job_validate() {
     [[ "$FTP_PROTOCOL" == "ftp" || "$FTP_PROTOCOL" == "sftp" ]] || { zb_err "FTP_PROTOCOL must be ftp or sftp."; return 1; }
     [[ "$FTP_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$FTP_PORT >= 1 && 10#$FTP_PORT <= 65535 )) || { zb_err "FTP_PORT must be between 1 and 65535."; return 1; }
     [[ "$FTP_SSL" == "yes" || "$FTP_SSL" == "no" ]] || { zb_err "FTP_SSL must be yes or no."; return 1; }
-    [[ "$FTP_PASSWORD" != *$'\n'* && "$FTP_PASSWORD" != *$'\r'* ]] || { zb_err "FTP_PASSWORD cannot contain newlines."; return 1; }
+    [[ "${FTP_VERIFY_SSL:-no}" == "yes" || "${FTP_VERIFY_SSL:-no}" == "no" ]] || { zb_err "FTP_VERIFY_SSL must be yes or no."; return 1; }
+    [[ "$FTP_PASSWORD" != *"$ZB_NL"* && "$FTP_PASSWORD" != *"$ZB_CR"* ]] || { zb_err "FTP_PASSWORD cannot contain newlines."; return 1; }
     [[ "$FTP_KEEP_COUNT" =~ ^([1-9]|[1-9][0-9]{1,2})$ ]] || { zb_err "FTP_KEEP_COUNT must be an integer between 1 and 999."; return 1; }
     if [[ "$FTP_UPLOAD" == "yes" ]]; then
         [[ -n "$FTP_HOST" ]] || { zb_err "FTP_UPLOAD=yes requires FTP_HOST."; return 1; }
@@ -280,7 +291,8 @@ zb_job_validate() {
         [[ -n "$FTP_USER" ]] || { zb_err "FTP_UPLOAD=yes requires FTP_USER."; return 1; }
         [[ "$FTP_USER" =~ ^[A-Za-z0-9._%@+-]+$ ]] || { zb_err "FTP_USER contains invalid characters."; return 1; }
         [[ -n "$FTP_REMOTE_DIR" ]] || { zb_err "FTP_UPLOAD=yes requires FTP_REMOTE_DIR."; return 1; }
-        [[ "$FTP_REMOTE_DIR" =~ ^[A-Za-z0-9._/-]+$ ]] || { zb_err "FTP_REMOTE_DIR contains invalid characters."; return 1; }
+        [[ "$FTP_REMOTE_DIR" =~ ^[A-Za-z0-9._/-]+$ && "$FTP_REMOTE_DIR" != *..* ]] || { zb_err "FTP_REMOTE_DIR contains invalid characters."; return 1; }
+        [[ "$FTP_REMOTE_DIR" == /* ]] || FTP_REMOTE_DIR="/$FTP_REMOTE_DIR"
     fi
     return 0
 }
@@ -295,13 +307,13 @@ zb_job_load() {
     zb_job_reset_defaults
     local line key value
     while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line//$'\r'/}"
+        line="${line//$ZB_CR/}"
         [[ -z "$line" || "$line" == '#'* ]] && continue
         [[ "$line" == *=* ]] || { zb_err "Malformed configuration line in $f: $line"; return 1; }
         key="${line%%=*}"
         value="${line#*=}"
         case "$key" in
-            JOB_ID|JOB_NAME|ENABLED|BACKUP_TYPE|TARGET_DIR|JOB_REQUIRE_MOUNT|SCOPE_MODE|SCOPE_VALUES|SCHEDULE_KIND|SCHED_MINUTE|SCHED_HOUR|SCHED_DOM|SCHED_MONTH|SCHED_DOW|CRON_EXPR|FULL_CYCLE_MODE|FULL_CYCLE_VALUE|KEEP_COUNT|PRUNE_TIMING|PARALLEL_JOBS|FTP_UPLOAD|FTP_PROTOCOL|FTP_HOST|FTP_PORT|FTP_USER|FTP_PASSWORD|FTP_REMOTE_DIR|FTP_SSL|FTP_KEEP_COUNT|CREATED_AT|UPDATED_AT)
+            JOB_ID|JOB_NAME|ENABLED|BACKUP_TYPE|TARGET_DIR|JOB_REQUIRE_MOUNT|SCOPE_MODE|SCOPE_VALUES|SCHEDULE_KIND|SCHED_MINUTE|SCHED_HOUR|SCHED_DOM|SCHED_MONTH|SCHED_DOW|CRON_EXPR|FULL_CYCLE_MODE|FULL_CYCLE_VALUE|KEEP_COUNT|PRUNE_TIMING|PARALLEL_JOBS|FTP_UPLOAD|FTP_PROTOCOL|FTP_HOST|FTP_PORT|FTP_USER|FTP_PASSWORD|FTP_REMOTE_DIR|FTP_SSL|FTP_VERIFY_SSL|FTP_KEEP_COUNT|CREATED_AT|UPDATED_AT)
                 printf -v "$key" '%s' "$value"
                 ;;
             *)
@@ -326,7 +338,7 @@ zb_job_save() {
     local f tmp
     f="$(zb_job_file "$JOB_ID")"
     tmp="$(mktemp "$ZB_JOBS_DIR/.job.XXXXXX")" || return 1
-    {
+    if ! {
         printf '# Zimbra Backup Job Configuration\n'
         printf 'JOB_ID=%s\n' "$JOB_ID"
         printf 'JOB_NAME=%s\n' "$JOB_NAME"
@@ -356,23 +368,27 @@ zb_job_save() {
         printf 'FTP_PASSWORD=%s\n' "$FTP_PASSWORD"
         printf 'FTP_REMOTE_DIR=%s\n' "$FTP_REMOTE_DIR"
         printf 'FTP_SSL=%s\n' "$FTP_SSL"
+        printf 'FTP_VERIFY_SSL=%s\n' "${FTP_VERIFY_SSL:-no}"
         printf 'FTP_KEEP_COUNT=%s\n' "$FTP_KEEP_COUNT"
         printf 'CREATED_AT=%s\n' "$CREATED_AT"
         printf 'UPDATED_AT=%s\n' "$UPDATED_AT"
-    } > "$tmp"
-    chmod 600 "$tmp"
-    mv -f -- "$tmp" "$f"
+    } > "$tmp" || ! chmod 600 "$tmp" || ! mv -f -- "$tmp" "$f"; then
+        rm -f -- "$tmp" 2>/dev/null || true
+        zb_err "Failed saving job configuration to $f"
+        return 1
+    fi
 }
 
 zb_job_list_ids() {
     zb_ensure_state_dirs || return 1
-    local f base
+    local f base had_nullglob=0
+    shopt -q nullglob && had_nullglob=1
     shopt -s nullglob
     for f in "$ZB_JOBS_DIR"/*.conf; do
         base="${f##*/}"
         printf '%s\n' "${base%.conf}"
     done | LC_ALL=C sort
-    shopt -u nullglob
+    (( had_nullglob == 1 )) || shopt -u nullglob
 }
 
 # Synchronize managed block into zimbra user's crontab without touching Zimbra's own entries.
@@ -390,9 +406,13 @@ zb_cron_sync() (
 
     local cur_cron="" err_cron="" stripped="" new_cron="" orig_zm="" new_zm=""
     _zb_cron_cleanup() {
+        local rc=$?
         rm -f -- "${cur_cron:-}" "${err_cron:-}" "${stripped:-}" "${new_cron:-}" "${orig_zm:-}" "${new_zm:-}" 2>/dev/null || true
+        return "$rc"
     }
     trap _zb_cron_cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
 
     cur_cron="$(mktemp "$ZB_RUN_DIR/.cron_cur.XXXXXX")" || return 1
     err_cron="$(mktemp "$ZB_RUN_DIR/.cron_err.XXXXXX")" || return 1
@@ -458,6 +478,8 @@ zb_cron_sync() (
             if [[ "$ENABLED" == "yes" && "$SCHEDULE_KIND" != "off" && -n "$CRON_EXPR" ]]; then
                 active_lines+=("${CRON_EXPR} ${ZB_BIN_PATH} job run ${JOB_ID} --cron >/dev/null 2>&1")
             fi
+        else
+            zb_warn "Skipping invalid job configuration '$jid' during cron sync."
         fi
     done < <(zb_job_list_ids)
 
@@ -610,8 +632,14 @@ zb_cli_init() {
             --ftp-port) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_PORT="$2"; shift 2 ;;
             --ftp-user) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_USER="$2"; shift 2 ;;
             --ftp-password|--ftp-pass) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_PASSWORD="$2"; shift 2 ;;
-            --ftp-dir|--ftp-remote-dir) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_REMOTE_DIR="$2"; shift 2 ;;
+            --ftp-dir|--ftp-remote-dir)
+                [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }
+                FTP_REMOTE_DIR="$2"
+                [[ "$FTP_REMOTE_DIR" == /* ]] || FTP_REMOTE_DIR="/$FTP_REMOTE_DIR"
+                shift 2
+                ;;
             --ftp-ssl) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_SSL="$2"; shift 2 ;;
+            --ftp-verify-ssl) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_VERIFY_SSL="$2"; shift 2 ;;
             --create-dir)
                 if [[ "${2-}" == "yes" || "${2-}" == "no" ]]; then
                     create_dir="$2"
@@ -627,7 +655,8 @@ zb_cli_init() {
 
     zb_validate_settings || return 1
     if [[ "$create_dir" == "yes" && "$REQUIRE_MOUNTPOINT" == "no" ]]; then
-        zb_mkdir_secure "$DEFAULT_BACKUP_DIR" || true
+        zb_check_no_symlinks "$DEFAULT_BACKUP_DIR" || return 1
+        zb_mkdir_secure "$DEFAULT_BACKUP_DIR" || return 1
     fi
     if [[ -d "$DEFAULT_BACKUP_DIR" ]]; then
         zb_check_backup_dir "$DEFAULT_BACKUP_DIR" "$REQUIRE_MOUNTPOINT" "no" || return 1
@@ -646,7 +675,7 @@ zb_parse_job_flags() {
         case "$1" in
             --name) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; JOB_NAME="$2"; shift 2 ;;
             --enabled) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; ENABLED="$2"; shift 2 ;;
-            --type) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; BACKUP_TYPE="$2"; shift 2 ;;
+            --type) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; BACKUP_TYPE="$(zb_normalize_backup_type "$2")"; shift 2 ;;
             --target-dir)
                 [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }
                 if [[ "$2" == "default" || "$2" == "-" ]]; then
@@ -677,8 +706,14 @@ zb_parse_job_flags() {
             --ftp-port) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_PORT="$2"; shift 2 ;;
             --ftp-user) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_USER="$2"; shift 2 ;;
             --ftp-password|--ftp-pass) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_PASSWORD="$2"; shift 2 ;;
-            --ftp-dir|--ftp-remote-dir) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_REMOTE_DIR="$2"; shift 2 ;;
+            --ftp-dir|--ftp-remote-dir)
+                [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }
+                FTP_REMOTE_DIR="$2"
+                [[ "$FTP_REMOTE_DIR" == /* ]] || FTP_REMOTE_DIR="/$FTP_REMOTE_DIR"
+                shift 2
+                ;;
             --ftp-ssl) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_SSL="$2"; shift 2 ;;
+            --ftp-verify-ssl) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_VERIFY_SSL="$2"; shift 2 ;;
             --ftp-keep|--ftp-keep-count) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires a value."; return 1; }; FTP_KEEP_COUNT="$2"; shift 2 ;;
             *) zb_err "Unknown job option: $1"; return 1 ;;
         esac
@@ -718,6 +753,9 @@ zb_cli_job() {
             elif [[ "$BACKUP_TYPE" == "forever_incremental" ]]; then
                 [[ "$ZB_KEEP_EXPLICIT" == "1" ]] || KEEP_COUNT="7"
                 [[ "$ZB_PARALLEL_EXPLICIT" == "1" ]] || PARALLEL_JOBS="4"
+            fi
+            if [[ "$SCOPE_MODE" == "all" ]]; then
+                SCOPE_VALUES=""
             fi
             zb_job_save || return 1
             zb_cron_sync || return 1
@@ -766,7 +804,16 @@ zb_cli_job() {
             [[ $# -ge 1 ]] || { zb_err "Usage: zimbra-backup job delete <job_id> [--yes]"; return 1; }
             local del_id="$1"
             local confirm="${2:-}"
-            zb_job_load "$del_id" || return 1
+            zb_valid_slug "$del_id" || { zb_err "Invalid Job ID: $del_id"; return 1; }
+            local del_file
+            del_file="$(zb_job_file "$del_id")"
+            [[ -f "$del_file" ]] || { zb_err "Job not found: $del_id"; return 1; }
+            local del_storage_root=""
+            if zb_job_load "$del_id" >/dev/null 2>&1; then
+                del_storage_root="$(zb_job_storage_root)"
+            else
+                del_storage_root="$DEFAULT_BACKUP_DIR"
+            fi
             if [[ "$confirm" != "--yes" ]]; then
                 if [[ -t 0 ]]; then
                     local ans=""
@@ -777,9 +824,9 @@ zb_cli_job() {
                     return 1
                 fi
             fi
-            rm -f -- "$(zb_job_file "$del_id")"
+            rm -f -- "$del_file"
             zb_cron_sync || return 1
-            zb_info "Deleted job '$del_id' and removed its cron entry (backup data at $(zb_job_storage_root) was kept)."
+            zb_info "Deleted job '$del_id' and removed its cron entry (backup data at $del_storage_root was kept)."
             ;;
         run)
             [[ $# -ge 1 ]] || { zb_err "Usage: zimbra-backup job run <job_id> [--cron] [--force-full] [--synthetic-full]"; return 1; }

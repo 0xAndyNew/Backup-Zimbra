@@ -1,18 +1,38 @@
 #!/usr/bin/env python3
-"""Build zimbra-backup RPM package for v0.3.32."""
+"""Build zimbra-backup RPM package for v0.3.33."""
 
 import gzip
 import hashlib
 import os
 import posixpath
+import re
 import struct
 import subprocess
 import time
 
-VERSION = "0.3.32"
+
+VERSION = "0.3.33"
 RELEASE = "1"
+
+
+def _read_version_from_common(default_ver: str, default_rel: str):
+    ver, rel = default_ver, default_rel
+    if not os.path.exists("lib/common.sh"):
+        return ver, rel
+    with open("lib/common.sh", "r", encoding="utf-8") as f:
+        text = f.read()
+    m_v = re.search(r'^ZB_VERSION="([^"]+)"', text, re.M)
+    m_r = re.search(r'^ZB_PKG_RELEASE="([^"]+)"', text, re.M)
+    if m_v:
+        ver = m_v.group(1)
+    if m_r:
+        rel = m_r.group(1)
+    return ver, rel
+
+
+VERSION, RELEASE = _read_version_from_common(VERSION, RELEASE)
 RPM_FILENAME = f"zimbra-backup-{VERSION}-{RELEASE}.noarch.rpm"
-BUILD_TIME = 1730635200  # 2026-11-03 12:00:00 UTC (reproducible build)
+BUILD_TIME = 1730635200  # 2024-11-03 12:00:00 UTC (reproducible build)
 
 # Files mapped from repository to RPM path
 RPM_FILE_MAP = [

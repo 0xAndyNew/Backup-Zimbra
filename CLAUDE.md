@@ -2,7 +2,7 @@
 
 Tài liệu này hướng dẫn Claude Code (claude.ai/code) khi làm việc với mã nguồn trong repository này.
 
-## Tổng quan kiến trúc (`zimbra-backup` v0.3.21)
+## Tổng quan kiến trúc (`zimbra-backup` v0.3.33)
 
 Repository đóng gói công cụ sao lưu & khôi phục **Zimbra Collaboration Open Source Edition (8.8.15, 9, 10)** trên **Ubuntu 18.04, 20.04, 22.04 LTS** (gói DEB `.deb`) và **CentOS/RHEL/AlmaLinux/Rocky 7, 8, 9** (gói RPM `.rpm` `noarch`), phân phối tại mục GitHub Releases, hợp nhất và khắc phục triệt để các lỗi toàn vẹn dữ liệu của các script sao lưu truyền thống.
 
@@ -18,7 +18,7 @@ Repository đóng gói công cụ sao lưu & khôi phục **Zimbra Collaboration
 | `lib/jobs.sh` | `/usr/libexec/zimbra-backup/jobs.sh` | CRUD đa Job (`/var/lib/zimbra-backup/jobs/<id>.conf`), bộ lập lịch ngày/tuần/tháng/cron tùy chỉnh, đồng bộ khối `# BEGIN zimbra-backup .. # END zimbra-backup` trong `crontab` của `zimbra` |
 | `lib/backup.sh` | `/usr/libexec/zimbra-backup/backup.sh` | Engine sao lưu tách 3 thư mục rút gọn `full/full-DD-MM-YYYY`, `incremental/full-DD-MM-YYYY` + `incremental/NNN-incremental-DD-MM-YYYY`, `account/backup-<email>-DD-MM-YYYY`, chạy song song `PARALLEL_JOBS`, ghi/kiểm tra `manifest` `zb-backup-v2`, xóa bản cũ `after`/`before` |
 | `lib/restore.sh` | `/usr/libexec/zimbra-backup/restore.sh` | Quét kho backup của Job hoặc quét đệ quy thư mục ngoài (`CUSTOM_RESTORE_DIR` / `--dir`), ghép chuỗi `000_full + 001..k_incr`, khôi phục toàn server / domain / danh sách user / sang tài khoản khác / thư mục con |
-| `lib/tui.sh` | `/usr/libexec/zimbra-backup/tui.sh` | Giao diện Menu tương tác tiếng Anh rút gọn (Pure 7-bit ASCII): Main Menu `0..8`, Wizard thiết lập 2 bước, Tạo Job 6 bước (bắt buộc cấu hình đường dẫn lưu trữ), Sửa Job chọn trường `1..11` |
+| `lib/tui.sh` | `/usr/libexec/zimbra-backup/tui.sh` | Giao diện Menu tương tác tiếng Anh rút gọn (Pure 7-bit ASCII): Main Menu `0..10` (bao gồm Menu 4 Restore from Disk, Menu 5 Restore from FTP/SFTP 4 bước, Menu 9 Update, Menu 10 Doctor), Tạo Job 6 bước, Sửa Job chọn trường |
 | `lib/update.sh` | `/usr/libexec/zimbra-backup/update.sh` | Kiểm tra phiên bản GitHub Releases (API + fallback redirect/`SHA256SUMS`), xác minh SHA-256 & metadata gói, giữ `operation.lock`, cài gói đơn `rpm -Uvh`/`dpkg -i` (không update hệ điều hành) |
 | `packaging/preinstall.sh` | *(script `%pre` của RPM)* | Kiểm tra sự tồn tại của user hệ thống `zimbra` trước khi cài gói |
 | `packaging/preremove.sh` | *(script `%preun` của RPM)* | Khi gỡ hẳn (`$1 == 0`): chặn nếu `operation.lock` đang bận, gỡ riêng khối cron `zimbra-backup` (kiểm chứng `cmp -s` bảo toàn cron Zimbra) và dọn trước file con trong `/var/lib/zimbra-backup` |
@@ -78,9 +78,9 @@ nfpm package --config nfpm.yaml --packager rpm
 Đóng gói bằng `rpmbuild` trên máy chủ Linux có `rpm-build`:
 
 ```bash
-mkdir -p "$HOME/rpmbuild/SOURCES" zimbra-backup-0.3.21 && \
-cp -r bin lib packaging README.md zimbra-backup-0.3.21/ && \
-tar czf "$HOME/rpmbuild/SOURCES/zimbra-backup-0.3.21.tar.gz" zimbra-backup-0.3.21 && \
+mkdir -p "$HOME/rpmbuild/SOURCES" zimbra-backup-0.3.33 && \
+cp -r bin lib packaging README.md zimbra-backup-0.3.33/ && \
+tar czf "$HOME/rpmbuild/SOURCES/zimbra-backup-0.3.33.tar.gz" zimbra-backup-0.3.33 && \
 rpmbuild -ba zimbra-backup.spec
 ```
 
