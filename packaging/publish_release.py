@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.28"
+    version = "0.3.29"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -89,6 +89,9 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **FTP/SFTP Wizard Stability & Interactive SSL/Connection Retry Fix**:
+  - Replaces `trap ... RETURN` handlers in FTP discovery/chain/download helpers (`lib/restore.sh`) with deterministic cleanup wrappers so connection/SSL errors (such as `curl: (64) Requested SSL level failed`) never bypass `if !` guards under `set -Eeuo pipefail` or abort straight back to the cleared Main Menu.
+  - Fixes `keep_local` / `stage_run_dir` unbound-variable error in `zb_tui_restore_ftp_wizard()`'s `EXIT` trap (`lib/tui.sh`), and adds an interactive retry menu (`Edit connection / credentials / SSL and retry`, `Change remote directory path and retry`) preserving entered host/user/password/path with clear FTPS hints.
 - **Streamlined TUI Menu 4 — Restore from Disk (`4) Restore from Disk`)**:
   - Replaces the old 3-option config submenu (`configured Custom Restore Dir` / `one-time path` / `set/change path`) with a direct directory prompt so admins immediately scan any local/mounted directory (`NAS`, `USB`, `full`, `incremental`, `account`, or legacy backups) and choose **Restore Full** or **Select Specific Account(s)** (auto-selecting single-account snapshots).
 - **Direct TUI Menu 5 — Restore from FTP / SFTP (`5) Restore from FTP / SFTP`)**:

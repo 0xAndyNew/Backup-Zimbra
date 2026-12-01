@@ -1,4 +1,4 @@
-# Zimbra Backup & Restore (`zimbra-backup` v0.3.28)
+# Zimbra Backup & Restore (`zimbra-backup` v0.3.29)
 
 [![Release](https://img.shields.io/github/v/release/0xAndyNew/Backup-Zimbra?color=brightgreen&label=Release)](https://github.com/0xAndyNew/Backup-Zimbra/releases)
 [![CI](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml)
@@ -22,13 +22,13 @@ Works for both **Fresh Installation** and **Upgrading** from an older release (a
 
 ### 1. On RHEL / CentOS / Rocky Linux / AlmaLinux (7, 8, 9):
 ```bash
-curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.28/zimbra-backup-0.3.28-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
+curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.29/zimbra-backup-0.3.29-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
 ```
 *(Installs only the single RPM package directly via `rpm -Uvh`; never refreshes OS repos or triggers any system-wide updates).*
 
 ### 2. On Ubuntu 18.04 / 20.04 / 22.04 LTS (Debian):
 ```bash
-curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.28/zimbra-backup_0.3.28-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
+curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.29/zimbra-backup_0.3.29-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
 ```
 *(Never run `apt update` or OS updates on Zimbra servers; starting from v0.3.18 the DEB depends only on `mawk | gawk`, pre-installed on Ubuntu, so `dpkg -i` succeeds immediately with zero `apt` invocations).*
 
@@ -65,7 +65,7 @@ sudo dpkg -P zimbra-backup
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.28) - mail.domain.com
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.29) - mail.domain.com
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -89,7 +89,7 @@ Select [0-10]:
 
 ## 📊 Feature Comparison Matrix
 
-| Core Feature | Generic Shell Scripts | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.28 |
+| Core Feature | Generic Shell Scripts | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.29 |
 |---|:---:|:---:|:---:|
 | **License Cost** | Free | High Annual Subscription | **100% Free & Open Source (MIT)** |
 | **Native Packages** | ❌ None (scattered files) | Included | **✅ Native RPM & DEB packages** |
@@ -111,7 +111,7 @@ Select [0-10]:
 
 ---
 
-## 🌟 Highlights in Version v0.3.28
+## 🌟 Highlights in Version v0.3.29
 
 1. **Streamlined TUI Menu 4 (Restore from Disk) & Menu 5 (Restore from FTP / SFTP)**:
    - **Restore from Disk (`Menu 4`)**: Removes the multi-option config submenu — directly pick any local/mounted directory (`NAS`, `USB`, `full`, `incremental`, `account`, or legacy folders), then choose **Restore Full** or **Select Specific Account(s)** (with keyword filter and `1-3` range selection).

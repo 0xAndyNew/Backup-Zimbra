@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.28
+Version:        0.3.29
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -122,6 +122,10 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Tue Dec 01 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.29-1
+- Fix FTP/SFTP restore wizard jumping back to Main Menu on connection/SSL errors by replacing trap RETURN handlers with deterministic cleanup wrappers in lib/restore.sh
+- Fix EXIT trap unbound-variable crash (keep_local/stage_run_dir) and add interactive retry options (edit connection/SSL or change remote path) preserving entered inputs in lib/tui.sh
+
 * Mon Nov 30 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.28-1
 - Simplify TUI Menu 4 into 'Restore from Disk' (direct directory picker -> Restore Full or specific Account(s), removing the 3-option config submenu)
 - Add '5) Restore from FTP / SFTP' directly to the Main Menu (supports Global FTP, per-Job FTP, and manual FTP/SFTP server connection with incremental chain resolution, disk-space checks, tar traversal guard, and auto-cleanup staging)
