@@ -600,62 +600,61 @@ EOF
 )
 
 zb_tui_update_menu() {
-    zb_tui_header "CHECK FOR UPDATES"
-    zb_info "Checking GitHub Releases for the latest version..."
+    while true; do
+        zb_tui_header "CHECK FOR UPDATES"
+        zb_info "Checking GitHub Releases for the latest version..."
 
-    local chk_dir=""
-    chk_dir="$(mktemp -d "${ZB_RUN_DIR:-/tmp}/.zb_upd_check.XXXXXX" 2>/dev/null || mktemp -d "/tmp/zb-upd-check.XXXXXX")" || {
-        zb_warn "Could not create temporary directory for update check."
-        zb_pause
-        return 0
-    }
+        local chk_dir="" chk_rc=0 skip_check=0
+        chk_dir="$(mktemp -d "${ZB_RUN_DIR:-/tmp}/.zb_upd_check.XXXXXX" 2>/dev/null || mktemp -d "/tmp/zb-upd-check.XXXXXX")" || {
+            zb_warn "Could not create temporary directory for update check."
+            skip_check=1
+        }
 
-    local chk_rc=0
-    zb_update_check "$chk_dir" || chk_rc=$?
-    rm -rf -- "$chk_dir" 2>/dev/null || true
+        if (( skip_check == 0 )); then
+            zb_update_check "$chk_dir" || chk_rc=$?
+            rm -rf -- "$chk_dir" 2>/dev/null || true
 
-    if (( chk_rc != 0 && chk_rc != ZB_EXIT_UPDATE_AVAILABLE )); then
-        zb_warn "Could not reach GitHub (offline or proxy?). Manual upgrade URL: ${ZB_UPDATE_WEB_URL}"
-        zb_pause
-        return 0
-    fi
+            if (( chk_rc != 0 && chk_rc != ZB_EXIT_UPDATE_AVAILABLE )); then
+                zb_warn "Could not reach GitHub (offline or proxy?). Manual upgrade URL: ${ZB_UPDATE_WEB_URL}"
+            else
+                zb_update_print_summary || true
+                zb_msg "------------------------------------------------------------"
 
-    zb_update_print_summary
-    zb_msg "------------------------------------------------------------"
+                if (( chk_rc == 0 )); then
+                    zb_info "You are running the latest version (${ZB_UPD_CURRENT})."
+                elif [[ "$ZB_UPD_FORMAT" == "source" ]]; then
+                    zb_info "Running from a source checkout; update manually with 'git pull'."
+                else
+                    zb_msg "  Your jobs, settings, and crontab schedule are preserved during upgrade."
+                    local ans="no"
+                    ans="$(zb_prompt_yesno "Update to ${ZB_UPD_LATEST} now?" "no")" || ans="no"
+                    if [[ "$ans" != "yes" ]]; then
+                        zb_info "Update cancelled."
+                    elif zb_update_lock_busy; then
+                        zb_warn "Cannot update while a backup or restore operation is running (${ZB_LOCK_FILE}). Try again later."
+                    elif [[ "${ZB_ROOT_SUPERVISOR:-0}" == "1" ]]; then
+                        zb_info "Handing over to root supervisor to install update..."
+                        exit "$ZB_EXIT_UPDATE_REQUESTED"
+                    else
+                        zb_warn "Installing packages requires root privileges."
+                        zb_msg "  Exit the menu and run as root: zimbra-backup update"
+                    fi
+                fi
+            fi
+        fi
 
-    if (( chk_rc == 0 )); then
-        zb_info "You are running the latest version (${ZB_UPD_CURRENT})."
-        zb_pause
-        return 0
-    fi
-
-    if [[ "$ZB_UPD_FORMAT" == "source" ]]; then
-        zb_info "Running from a source checkout; update manually with 'git pull'."
-        zb_pause
-        return 0
-    fi
-
-    zb_msg "  Your jobs, settings, and crontab schedule are preserved during upgrade."
-    local ans="no"
-    ans="$(zb_prompt_yesno "Update to ${ZB_UPD_LATEST} now?" "no")" || ans="no"
-    if [[ "$ans" != "yes" ]]; then
-        zb_info "Update cancelled."
-        zb_pause
-        return 0
-    fi
-
-    if zb_update_lock_busy; then
-        zb_warn "Cannot update while a backup or restore operation is running (${ZB_LOCK_FILE}). Try again later."
-        zb_pause
-        return 0
-    fi
-
-    if [[ "${ZB_ROOT_SUPERVISOR:-0}" == "1" ]]; then
-        zb_info "Handing over to root supervisor to install update..."
-        exit "$ZB_EXIT_UPDATE_REQUESTED"
-    fi
-
-    zb_warn "Installing packages requires root privileges."
-    zb_msg "  Exit the menu and run as root: zimbra-backup update"
-    zb_pause
+        while true; do
+            zb_msg ""
+            zb_msg "  1) Check for updates again"
+            zb_msg "  0) Back to main menu"
+            local u_act=""
+            read -r -p "Select [0-1] [0]: " u_act || return 0
+            u_act="$(zb_trim "$u_act")"
+            case "$u_act" in
+                1) break ;;
+                0|""|q) return 0 ;;
+                *) zb_warn "Invalid selection." ;;
+            esac
+        done
+    done
 }

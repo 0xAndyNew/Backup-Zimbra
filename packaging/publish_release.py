@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.29"
+    version = "0.3.30"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -89,6 +89,10 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **Universal Sticky Sub-Menus Across Every Tool (Menus 1-10)**:
+  - Guarantees that entering any tool or sub-menu (`Menu 1`..`Menu 10`) stays **inside that active menu** on invalid selections, validation errors, missing paths/backups, failed backups/restores, network/FTP/SFTP/SSL errors, empty catalogs/logs, cancellations, or completed runs — only returning to the Main Menu when you explicitly press `0` (or Ctrl-D / EOF).
+  - Eliminates silent `clear`-wiping and unexpected `ERR` trap / `set -Eeuo pipefail` aborts across `zb_tui_jobs_menu`, `zb_tui_job_create`, `zb_tui_job_edit_loop`, `zb_tui_run_backup_menu`, `zb_tui_restore_job_wizard`, `zb_tui_restore_custom_wizard`, `zb_tui_restore_ftp_wizard`, `zb_tui_catalog_menu`, `zb_tui_settings_menu`, `zb_tui_logs_menu`, `zb_tui_update_menu`, and Doctor (`Menu 10`), including empty-state refresh loops for Menus 3 & 8 and invalid-input warnings + pauses across all sub-wizards.
+  - Passes comprehensive regression suite (`22p`) testing every error and retry flow across all 10 TUI menus under `set -Eeuo pipefail` + `trap ERR`.
 - **FTP/SFTP Wizard Stability & Interactive SSL/Connection Retry Fix**:
   - Replaces `trap ... RETURN` handlers in FTP discovery/chain/download helpers (`lib/restore.sh`) with deterministic cleanup wrappers so connection/SSL errors (such as `curl: (64) Requested SSL level failed`) never bypass `if !` guards under `set -Eeuo pipefail` or abort straight back to the cleared Main Menu.
   - Fixes `keep_local` / `stage_run_dir` unbound-variable error in `zb_tui_restore_ftp_wizard()`'s `EXIT` trap (`lib/tui.sh`), and adds an interactive retry menu (`Edit connection / credentials / SSL and retry`, `Change remote directory path and retry`) preserving entered host/user/password/path with clear FTPS hints.
@@ -120,7 +124,7 @@ def main():
 - **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 9)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **388/388** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **413/413** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`

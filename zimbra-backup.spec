@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.29
+Version:        0.3.30
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -122,6 +122,9 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Tue Dec 01 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.30-1
+- Keep user inside the active TUI menu across errors, invalid selections, cancellations, and completed actions (Menus 1-10 in lib/tui.sh and Menu 9 in lib/update.sh) instead of kicking back to Main Menu under set -Eeuo pipefail
+
 * Tue Dec 01 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.29-1
 - Fix FTP/SFTP restore wizard jumping back to Main Menu on connection/SSL errors by replacing trap RETURN handlers with deterministic cleanup wrappers in lib/restore.sh
 - Fix EXIT trap unbound-variable crash (keep_local/stage_run_dir) and add interactive retry options (edit connection/SSL or change remote path) preserving entered inputs in lib/tui.sh
