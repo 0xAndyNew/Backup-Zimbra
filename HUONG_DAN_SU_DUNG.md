@@ -1,6 +1,6 @@
-# TÀI LIỆU HƯỚNG DẪN SỬ DỤNG CHI TIẾT `zimbra-backup` (v0.3.34)
+# TÀI LIỆU HƯỚNG DẪN SỬ DỤNG CHI TIẾT `zimbra-backup` (v0.3.35)
 
-Tài liệu này hướng dẫn **toàn diện từng bước, từng màn hình Menu TUI và từng câu lệnh CLI kèm ví dụ thực tế** cho bộ công cụ sao lưu & khôi phục hợp nhất **`zimbra-backup` v0.3.34** trên máy chủ **Zimbra Collaboration Open Source Edition (8.8.15, 9, 10)** chạy **CentOS / RHEL / AlmaLinux / Rocky Linux 7, 8, 9** và **Ubuntu 18.04, 20.04, 22.04 LTS**.
+Tài liệu này hướng dẫn **toàn diện từng bước, từng màn hình Menu TUI và từng câu lệnh CLI kèm ví dụ thực tế** cho bộ công cụ sao lưu & khôi phục hợp nhất **`zimbra-backup` v0.3.35** trên máy chủ **Zimbra Collaboration Open Source Edition (8.8.15, 9, 10)** chạy **CentOS / RHEL / AlmaLinux / Rocky Linux 7, 8, 9** và **Ubuntu 18.04, 20.04, 22.04 LTS**.
 
 ---
 
@@ -170,19 +170,19 @@ Hỗ trợ các bản phân phối RHEL, CentOS, Rocky Linux, AlmaLinux phiên b
 
 **Lệnh cài đặt hoặc nâng cấp trực tiếp 1 dòng (không động tới repo OS / yum / dnf):**
 ```bash
-curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.34/zimbra-backup-0.3.34-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
+curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.35/zimbra-backup-0.3.35-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
 ```
 
 Hoặc tải gói về máy rồi cài đặt thủ công:
 ```bash
 # Tải gói RPM:
-curl -fSL -o zimbra-backup-0.3.34-1.noarch.rpm \
-  https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.34/zimbra-backup-0.3.34-1.noarch.rpm
+curl -fSL -o zimbra-backup-0.3.35-1.noarch.rpm \
+  https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.35/zimbra-backup-0.3.35-1.noarch.rpm
 
 # Cài đặt hoặc nâng cấp đè (giữ nguyên toàn bộ Job và Crontab):
-sudo rpm -Uvh ./zimbra-backup-0.3.34-1.noarch.rpm
+sudo rpm -Uvh ./zimbra-backup-0.3.35-1.noarch.rpm
 # Hoặc cài đè lại cùng phiên bản hiện tại:
-sudo rpm -Uvh --replacepkgs ./zimbra-backup-0.3.34-1.noarch.rpm
+sudo rpm -Uvh --replacepkgs ./zimbra-backup-0.3.35-1.noarch.rpm
 ```
 
 ---
@@ -197,15 +197,15 @@ Hỗ trợ **Ubuntu 18.04, 20.04, 22.04 LTS**.
 
 **Lệnh cài đặt hoặc nâng cấp nhanh 1 dòng:**
 ```bash
-curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.34/zimbra-backup_0.3.34-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
+curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.35/zimbra-backup_0.3.35-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
 ```
 
 Hoặc tải gói về máy rồi cài đặt thủ công (hữu ích với máy chủ nội bộ không có Internet):
 ```bash
-curl -fSL -o zimbra-backup_0.3.34-1_all.deb \
-  https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.34/zimbra-backup_0.3.34-1_all.deb
+curl -fSL -o zimbra-backup_0.3.35-1_all.deb \
+  https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.35/zimbra-backup_0.3.35-1_all.deb
 
-sudo dpkg -i ./zimbra-backup_0.3.34-1_all.deb
+sudo dpkg -i ./zimbra-backup_0.3.35-1_all.deb
 ```
 
 ---
@@ -279,7 +279,7 @@ Hệ thống tự khởi tạo cấu hình chuẩn trong nền (thư mục mặc
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.34) - mail.hdll.vn
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.35) - mail.hdll.vn
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -307,7 +307,7 @@ Bấm phím **`1`** từ Main Menu để quản lý danh sách các tác vụ sa
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.34) - mail.hdll.vn
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.35) - mail.hdll.vn
   >> BACKUP JOBS & CRONTAB SCHEDULE
 ============================================================
 ID               MODE         SCHEDULE             KEEP   PAR   EN   TARGET DIRECTORY
@@ -422,7 +422,7 @@ Bấm phím **`7`**:
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.34) - mail.hdll.vn
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.35) - mail.hdll.vn
   >> GLOBAL SETTINGS & ALERTS
 ============================================================
   1) Default job backup dir   : /home/backup

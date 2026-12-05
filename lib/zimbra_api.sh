@@ -1498,6 +1498,8 @@ zb_export_mailbox_archive() {
         fi
     fi
 
+    local export_max_time
+    export_max_time="$(zb_effective_timeout "${ZB_EXPORT_MAX_TIME:-${EXPORT_MAX_TIME:-}}" 7200)"
     local curl_rc=0
     while (( attempt <= 3 )); do
         rm -f -- "$out_tgz"
@@ -1506,7 +1508,7 @@ zb_export_mailbox_archive() {
             local target_url_host="127.0.0.1"
             curl_rc=0
             http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
-                --connect-timeout 30 --max-time 7200 \
+                --connect-timeout 30 --max-time "$export_max_time" \
                 "${rest_scheme}://${target_url_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null)" || curl_rc=$?
             (( curl_rc != 0 )) && http_code="000"
             [[ -n "$http_code" ]] || http_code="000"
@@ -1516,7 +1518,7 @@ zb_export_mailbox_archive() {
                 target_url_host="$eff_host"
                 curl_rc=0
                 http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
-                    --connect-timeout 30 --max-time 7200 \
+                    --connect-timeout 30 --max-time "$export_max_time" \
                     "${rest_scheme}://${target_url_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null)" || curl_rc=$?
                 (( curl_rc != 0 )) && http_code="000"
                 [[ -n "$http_code" ]] || http_code="000"
@@ -1525,7 +1527,7 @@ zb_export_mailbox_archive() {
                 target_url_host="$acct_host"
                 curl_rc=0
                 http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
-                    --connect-timeout 30 --max-time 7200 \
+                    --connect-timeout 30 --max-time "$export_max_time" \
                     "${rest_scheme}://${target_url_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null)" || curl_rc=$?
                 (( curl_rc != 0 )) && http_code="000"
                 [[ -n "$http_code" ]] || http_code="000"
@@ -1568,7 +1570,7 @@ zb_export_mailbox_archive() {
                         rm -f -- "$out_tgz"
                         curl_rc=0
                         http_code="$(curl -K "$cur_auth_cfg" -w '%{http_code}' -o "$out_tgz" \
-                            --connect-timeout 30 --max-time 7200 \
+                            --connect-timeout 30 --max-time "$export_max_time" \
                             "${rest_scheme}://${target_url_host}:${port}/service/home/${email}${rest_query}" 2>/dev/null)" || curl_rc=$?
                         (( curl_rc != 0 )) && http_code="000"
                         [[ -n "$http_code" ]] || http_code="000"
@@ -1617,7 +1619,7 @@ zb_export_mailbox_archive() {
         local zmm_err_log=""
         zmm_err_log="$(mktemp "$ZB_RUN_DIR/.zmm_err.XXXXXX" 2>/dev/null || printf '%s/.zmm_err.%s.%s.log' "$ZB_RUN_DIR" "${BASHPID:-$$}" "$attempt")"
         zmm_rc=0
-        if zb_run_zmmailbox_throttled -t 7200 -z -m "$email" getRestURL "$rest_query" > "$out_tgz" 2>"$zmm_err_log"; then
+        if zb_run_zmmailbox_throttled -t "$export_max_time" -z -m "$email" getRestURL "$rest_query" > "$out_tgz" 2>"$zmm_err_log"; then
             zmm_rc=0
         else
             zmm_rc=$?
@@ -1790,7 +1792,8 @@ zb_import_mailbox_archive() {
             ;;
     esac
 
-    local curl_rc=0 target_url_host="127.0.0.1"
+    local import_max_time curl_rc=0 target_url_host="127.0.0.1"
+    import_max_time="$(zb_effective_timeout "${ZB_IMPORT_MAX_TIME:-${IMPORT_MAX_TIME:-}}" 10800)"
     if [[ -n "$user_tok" ]]; then
         uauth_cfg="$(mktemp "$ZB_RUN_DIR/.uimport.XXXXXX" 2>/dev/null || printf '')"
         if [[ -n "$uauth_cfg" ]]; then
@@ -1804,7 +1807,7 @@ zb_import_mailbox_archive() {
             target_url_host="127.0.0.1"
             curl_rc=0
             http_code="$(curl -K "$uauth_cfg" -w '%{http_code}' -o /dev/null \
-                --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
+                --connect-timeout 60 --max-time "$import_max_time" -X POST -T "$tgz_file" \
                 "${rest_scheme}://${target_url_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null)" || curl_rc=$?
             (( curl_rc != 0 )) && http_code="000"
             [[ -n "$http_code" ]] || http_code="000"
@@ -1827,7 +1830,7 @@ zb_import_mailbox_archive() {
                     target_url_host="$eff_host"
                     curl_rc=0
                     http_code="$(curl -K "$uauth_cfg" -w '%{http_code}' -o /dev/null \
-                        --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
+                        --connect-timeout 60 --max-time "$import_max_time" -X POST -T "$tgz_file" \
                         "${rest_scheme}://${target_url_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null)" || curl_rc=$?
                     (( curl_rc != 0 )) && http_code="000"
                     [[ -n "$http_code" ]] || http_code="000"
@@ -1844,7 +1847,7 @@ zb_import_mailbox_archive() {
         target_url_host="127.0.0.1"
         curl_rc=0
         http_code="$(curl -K "$ZB_AUTH_CFG_FILE" -w '%{http_code}' -o /dev/null \
-            --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
+            --connect-timeout 60 --max-time "$import_max_time" -X POST -T "$tgz_file" \
             "${rest_scheme}://${target_url_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null)" || curl_rc=$?
         (( curl_rc != 0 )) && http_code="000"
         [[ -n "$http_code" ]] || http_code="000"
@@ -1852,7 +1855,7 @@ zb_import_mailbox_archive() {
             target_url_host="$eff_host"
             curl_rc=0
             http_code="$(curl -K "$ZB_AUTH_CFG_FILE" -w '%{http_code}' -o /dev/null \
-                --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
+                --connect-timeout 60 --max-time "$import_max_time" -X POST -T "$tgz_file" \
                 "${rest_scheme}://${target_url_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null)" || curl_rc=$?
             (( curl_rc != 0 )) && http_code="000"
             [[ -n "$http_code" ]] || http_code="000"
@@ -1860,7 +1863,7 @@ zb_import_mailbox_archive() {
         if [[ "$http_code" == "401" ]] && zb_ensure_auth_cfg 1; then
             curl_rc=0
             http_code="$(curl -K "$ZB_AUTH_CFG_FILE" -w '%{http_code}' -o /dev/null \
-                --connect-timeout 60 --max-time 10800 -X POST -T "$tgz_file" \
+                --connect-timeout 60 --max-time "$import_max_time" -X POST -T "$tgz_file" \
                 "${rest_scheme}://${target_url_host}:${port}/service/home/${dest_email}${rest_path}" 2>/dev/null)" || curl_rc=$?
             (( curl_rc != 0 )) && http_code="000"
             [[ -n "$http_code" ]] || http_code="000"
@@ -1871,7 +1874,7 @@ zb_import_mailbox_archive() {
         zb_log "WARNING: cURL returned HTTP $http_code for $dest_email, falling back to zmmailbox..."
     fi
 
-    zb_run_zmmailbox_throttled -t 10800 -z -m "$dest_email" postRestURL "$rest_path" "$tgz_file" </dev/null >/dev/null 2>&1 || {
+    zb_run_zmmailbox_throttled -t "$import_max_time" -z -m "$dest_email" postRestURL "$rest_path" "$tgz_file" </dev/null >/dev/null 2>&1 || {
         zb_err "Mailbox restore failed for account: $dest_email"
         return 1
     }
@@ -1932,6 +1935,17 @@ zb_run_doctor() (
         _doc_pass "CPU & Disk I/O priority throttling available (renice + ionice)"
     else
         _doc_warn "renice or ionice utility not found; process priority lowering may be partial"
+    fi
+
+    local doc_sftp_curl="" doc_https_curl=""
+    doc_sftp_curl="$(zb_resolve_curl_bin sftp)"
+    doc_https_curl="$(zb_resolve_curl_bin https)"
+    if [[ -n "$doc_sftp_curl" ]] && "$doc_sftp_curl" --version 2>/dev/null | grep -qiE '^Protocols:.*[[:space:]]sftp([[:space:]]|$)'; then
+        _doc_pass "External curl resolved cleanly (SFTP: ${doc_sftp_curl}, HTTPS: ${doc_https_curl})"
+    elif [[ -n "$doc_sftp_curl" ]] && ! "$doc_sftp_curl" --version 2>/dev/null | grep -qi '^Protocols:'; then
+        _doc_pass "External curl configured (${doc_sftp_curl})"
+    else
+        _doc_warn "No curl binary with SFTP support found (checked PATH and /usr/bin/curl); FTP/HTTPS unaffected"
     fi
 
     zb_msg ""
@@ -2028,11 +2042,25 @@ zb_run_doctor() (
     fi
 
     zb_msg ""
-    zb_msg "5. Lock Status & Staging Hygiene:"
+    zb_msg "5. Lock Status, SELinux & Staging Hygiene:"
     if [[ -f "$ZB_LOCK_FILE" ]] && command -v flock >/dev/null 2>&1 && ! ( exec 9<"$ZB_LOCK_FILE" && flock -n 9 ) 2>/dev/null; then
         _doc_warn "operation.lock is currently held (a backup or restore job is actively running)"
     else
         _doc_pass "operation.lock is idle (no conflicting process)"
+    fi
+
+    if command -v getenforce >/dev/null 2>&1; then
+        local se_mode=""
+        se_mode="$(getenforce 2>/dev/null || true)"
+        if [[ "$se_mode" == "Enforcing" ]]; then
+            local se_ctx=""
+            [[ -d "$ZB_LOG_DIR" ]] && se_ctx="$(ls -Zd -- "$ZB_LOG_DIR" 2>/dev/null || true)"
+            if [[ "$se_ctx" == *"var_log_t"* ]]; then
+                _doc_pass "SELinux Enforcing: log directory labeled var_log_t (${ZB_LOG_DIR})"
+            else
+                _doc_warn "SELinux is Enforcing and '${ZB_LOG_DIR}' is not labeled var_log_t (logrotate may be denied). Fix: sudo semanage fcontext -a -t var_log_t '${ZB_LOG_DIR}(/.*)?' && sudo restorecon -Rv '${ZB_LOG_DIR}'"
+            fi
+        fi
     fi
 
     local pend_cnt=0 jroot

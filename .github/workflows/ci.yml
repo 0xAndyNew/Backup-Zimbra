@@ -7,9 +7,17 @@ on:
     branches: [ main ]
 
 jobs:
-  test:
-    name: Test & Build Packages
-    runs-on: ubuntu-latest
+  test-ubuntu:
+    name: Test on ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            label: Ubuntu 22.04 (mawk + Bash 5.1)
+          - os: ubuntu-24.04
+            label: Ubuntu 24.04 (mawk + Bash 5.2)
 
     steps:
       - name: Check out repository
@@ -22,6 +30,12 @@ jobs:
         with:
           python-version: '3.x'
 
+      - name: Verify Toolchain (Bash & mawk)
+        run: |
+          bash --version | head -n 1
+          awk -W version 2>&1 | head -n 1 || awk --version 2>&1 | head -n 1
+          curl --version | head -n 2
+
       - name: Syntax & Lint Checks
         run: |
           bash -n zimbra-backup bin/zimbra-backup lib/*.sh tests/run_tests.sh
@@ -32,6 +46,60 @@ jobs:
         run: |
           bash tests/run_tests.sh
 
+  test-rhel-family:
+    name: Test on ${{ matrix.label }}
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: rockylinux:8
+            label: Rocky Linux 8 (Bash 4.4 + gawk + RPM)
+          - image: rockylinux:9
+            label: Rocky Linux 9 (Bash 5.1 + gawk + RPM)
+
+    steps:
+      - name: Install Minimal Test Dependencies
+        run: |
+          dnf -y install --allowerasing bash coreutils diffutils findutils gawk grep sed tar gzip curl util-linux python3 git-core rpm
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Syntax & Automated Test Suite
+        run: |
+          bash -n zimbra-backup bin/zimbra-backup lib/*.sh tests/run_tests.sh
+          sh -n packaging/preinstall.sh packaging/preremove.sh packaging/postremove.sh
+          bash tests/run_tests.sh
+
+      - name: Build & Verify RPM Package on Native RPM
+        run: |
+          python3 packaging/build_rpm.py
+          rpm -qpi zimbra-backup-*.noarch.rpm
+          rpm -qpl zimbra-backup-*.noarch.rpm
+          rpm -qpR zimbra-backup-*.noarch.rpm
+          rpm -qp --scripts zimbra-backup-*.noarch.rpm
+
+  build-packages:
+    name: Build & Verify .deb and .rpm Packages
+    runs-on: ubuntu-latest
+    needs: [test-ubuntu, test-rhel-family]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
       - name: Build & Inspect Binary Packages (.deb & .rpm)
         run: |
           python3 packaging/build_deb.py
@@ -39,3 +107,6 @@ jobs:
           ls -lh *.rpm *.deb
           dpkg-deb -I *.deb
           dpkg-deb -c *.deb
+          sudo dpkg -i zimbra-backup_*.deb
+          zimbra-backup --version
+          sudo dpkg -P zimbra-backup

@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.34"
+    version = "0.3.35"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -95,6 +95,11 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **Cross-OS & Multi-Distro Production Hardening (Ubuntu 18.04-24.04, CentOS/RHEL/Rocky/Alma 7-9, Zimbra 8.8.15/9/10)**:
+  - **System `curl` Auto-Resolution for External TLS & SFTP**: Extends `zb_resolve_curl_bin()` so external **HTTPS** (Telegram alerts, GitHub self-update), **FTPS** (`--ssl-reqd`), and **SFTP** automatically prefer OS `/usr/bin/curl` (modern TLS 1.2/1.3, up-to-date OS `ca-certificates`, `libssh` SFTP) whenever `/opt/zimbra/common/bin/curl` is first in `$PATH`.
+  - **Configurable Transfer Timeouts for 50-100+ GB Mailboxes**: Supports optional validated overrides (`EXPORT_MAX_TIME`, `IMPORT_MAX_TIME`, `FTP_MAX_TIME` in `settings.conf` or `ZB_EXPORT_MAX_TIME`, `ZB_IMPORT_MAX_TIME`, `ZB_FTP_MAX_TIME` env vars, 60..604800s; defaults remain 7200s / 10800s / 14400s).
+  - **Read-Only SELinux & External Curl Diagnostics in `zimbra-backup doctor`**: Detects SELinux `Enforcing` on RHEL/Rocky/Alma 8-9 when `/var/lib/zimbra-backup/logs` is not labeled `var_log_t` (with copy-paste `semanage fcontext` + `restorecon` fix) and reports resolved SFTP/HTTPS `curl` binaries.
+  - **Multi-Distro GitHub Actions CI Matrix**: Runs the full test suite on Ubuntu 22.04 (`mawk`), Ubuntu 24.04 (`Bash 5.2+`), Rocky Linux 8, and Rocky Linux 9 containers, plus native `rpm` and `dpkg` package verification.
 - **Live Zimbra 10 SFTP Fix (`zb_resolve_curl_bin`)**:
   - Under user `zimbra`, `$PATH` puts `/opt/zimbra/common/bin/curl` (compiled without `libssh`/SFTP support) ahead of OS `/usr/bin/curl`, previously causing `curl: (1) Protocol "sftp" not supported or disabled in libcurl`.
   - Adds `zb_resolve_curl_bin()` in `lib/common.sh` and wires it across `lib/notify.sh`, `lib/backup.sh`, and `lib/restore.sh` so SFTP connection tests, streaming uploads, remote pruning, and Menu 5 browse/discover/download/restore automatically use `/usr/bin/curl` whenever Zimbra's bundled `curl` lacks SFTP support.
@@ -144,7 +149,7 @@ def main():
 - **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 10)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **454/454** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **462/462** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`

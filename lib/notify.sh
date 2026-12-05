@@ -27,10 +27,11 @@ zb_send_telegram() {
         args+=(--data-urlencode "message_thread_id=$TELEGRAM_THREAD_ID")
     fi
 
-    local rc=0 tg_resp=""
+    local tg_curl rc=0 tg_resp=""
+    tg_curl="$(zb_resolve_curl_bin https)"
     tg_resp="$(
         trap 'rm -f -- "${cfg:-}" "${msg_tmp:-}" 2>/dev/null || true' EXIT INT TERM HUP
-        curl "${args[@]}" 2>&1
+        "$tg_curl" "${args[@]}" 2>&1
     )" || rc=$?
     rm -f -- "$cfg" "$msg_tmp" 2>/dev/null || true
     tg_resp="${tg_resp//"$TELEGRAM_TOKEN"/<REDACTED>}"
@@ -244,8 +245,9 @@ zb_test_ftp() (
     fi
 
     # Single curl call capturing stderr without discarding $cfg beforehand
-    local curl_bin curl_out="" curl_rc=0
-    curl_bin="$(zb_resolve_curl_bin "$proto")"
+    local curl_proto="$proto" curl_bin curl_out="" curl_rc=0
+    [[ "$proto" == "ftp" && "${FTP_SSL:-no}" == "yes" ]] && curl_proto="ftps"
+    curl_bin="$(zb_resolve_curl_bin "$curl_proto")"
     curl_out="$("$curl_bin" "${curl_args[@]}" "$target_url" 2>&1 >/dev/null)" || curl_rc=$?
     rm -f -- "$cfg" 2>/dev/null || true
     cfg=""

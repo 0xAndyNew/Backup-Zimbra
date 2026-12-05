@@ -2079,9 +2079,11 @@ zb_upload_snapshot() {
     chmod 600 "$cfg"
     printf 'user = "%s:%s"\n' "$(zb_curl_escape "$FTP_USER")" "$(zb_curl_escape "$FTP_PASSWORD")" > "$cfg"
 
+    local ftp_max_time
+    ftp_max_time="$(zb_effective_timeout "${ZB_FTP_MAX_TIME:-${FTP_MAX_TIME:-}}" 14400)"
     local -a curl_args=(
         --fail --silent --show-error --globoff
-        --connect-timeout 15 --max-time 14400
+        --connect-timeout 15 --max-time "$ftp_max_time"
         --ftp-create-dirs
         -K "$cfg"
     )
@@ -2109,8 +2111,9 @@ zb_upload_snapshot() {
     local target_tar_url="${base_url}${enc_remote_dir}${enc_tar_name}"
     local target_mf_url="${base_url}${enc_remote_dir}${enc_mf_name}"
 
-    local curl_bin
-    curl_bin="$(zb_resolve_curl_bin "$proto")"
+    local curl_proto="$proto" curl_bin
+    [[ "$proto" == "ftp" && "${FTP_SSL:-no}" == "yes" ]] && curl_proto="ftps"
+    curl_bin="$(zb_resolve_curl_bin "$curl_proto")"
     zb_log "Streaming snapshot archive via $proto ($port) to: $target_tar_url (~$(zb_human_bytes "$snap_bytes"))"
     local up_start up_end up_rc=0 mf_rc=0 up_err="" up_try=1
     up_start="$(date +%s)"
@@ -2283,8 +2286,9 @@ zb_prune_remote_storage() {
     enc_target_dir="$(zb_url_encode_path "$target_dir")"
 
     # Query existing entries on remote server
-    local curl_bin list_raw
-    curl_bin="$(zb_resolve_curl_bin "$proto")"
+    local curl_proto="$proto" curl_bin list_raw
+    [[ "$proto" == "ftp" && "${FTP_SSL:-no}" == "yes" ]] && curl_proto="ftps"
+    curl_bin="$(zb_resolve_curl_bin "$curl_proto")"
     list_raw="$("$curl_bin" "${curl_base[@]}" --list-only "${base_url}${enc_target_dir}" 2>/dev/null || true)"
     if [[ -z "$list_raw" ]]; then
         rm -f -- "$cfg"

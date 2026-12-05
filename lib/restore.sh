@@ -1854,7 +1854,9 @@ _zb_ftp_prepare_ctx() {
     ZB_FTP_EFF_PROTO="$proto"
     ZB_FTP_EFF_PORT="$port"
     ZB_FTP_REMOTE_BASE="$remote_dir"
-    ZB_FTP_CURL_BIN="$(zb_resolve_curl_bin "$proto")"
+    local _ftp_curl_proto="$proto"
+    [[ "$proto" == "ftp" && "$ssl" == "yes" ]] && _ftp_curl_proto="ftps"
+    ZB_FTP_CURL_BIN="$(zb_resolve_curl_bin "$_ftp_curl_proto")"
     ZB_FTP_CURL_ARGS=(--fail --silent --show-error --globoff --connect-timeout 15 -K "$ZB_FTP_CURL_CFG")
     if [[ "$proto" == "sftp" ]]; then
         ZB_FTP_BASE_URL="sftp://${host}:${port}"
@@ -2748,8 +2750,9 @@ _zb_ftp_extract_archive_safe() {
 _zb_ftp_download_file() {
     local file_url="$1"
     local dest_file="$2"
-    local dl_err="" dl_rc=0
-    dl_err="$("${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time 14400 -o "$dest_file" "$file_url" 2>&1)" || dl_rc=$?
+    local ftp_max_time dl_err="" dl_rc=0
+    ftp_max_time="$(zb_effective_timeout "${ZB_FTP_MAX_TIME:-${FTP_MAX_TIME:-}}" 14400)"
+    dl_err="$("${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time "$ftp_max_time" -o "$dest_file" "$file_url" 2>&1)" || dl_rc=$?
     if (( dl_rc != 0 )); then
         zb_err "Failed downloading '${file_url##*/}' (curl exit=$dl_rc): ${dl_err:-transfer error}"
         return 1
@@ -2957,8 +2960,9 @@ _zb_ftp_download_restore_stage_impl() {
         else
             _zb_dl_tmp_arch="${_zb_dl_pending_stage}/.dl_${aname}"
             zb_info "Downloading [$((i + 1))/${count}] ${aname} from ${ZB_FTP_EFF_PROTO}://${host}:${ZB_FTP_EFF_PORT}..."
-            local dl_err="" dl_rc=0
-            dl_err="$("${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time 14400 -o "$_zb_dl_tmp_arch" "$u" 2>&1)" || dl_rc=$?
+            local ftp_max_time dl_err="" dl_rc=0
+            ftp_max_time="$(zb_effective_timeout "${ZB_FTP_MAX_TIME:-${FTP_MAX_TIME:-}}" 14400)"
+            dl_err="$("${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time "$ftp_max_time" -o "$_zb_dl_tmp_arch" "$u" 2>&1)" || dl_rc=$?
             if (( dl_rc != 0 )) || [[ ! -s "$_zb_dl_tmp_arch" ]]; then
                 zb_err "Failed downloading '${aname}' (curl exit=$dl_rc): ${dl_err:-empty file}"
                 return 1

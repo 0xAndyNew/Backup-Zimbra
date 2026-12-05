@@ -219,8 +219,10 @@ zb_update_fetch_latest() {
     local urls_file="${work_dir}/urls.txt"
     local sums_file="${work_dir}/SHA256SUMS"
     local tag="" pub_at="" rel_url="" asset_url="" sha_url=""
+    local upd_curl
+    upd_curl="$(zb_resolve_curl_bin https)"
 
-    if curl -fsSL --proto =https --proto-redir =https \
+    if "$upd_curl" -fsSL --proto =https --proto-redir =https \
         --connect-timeout 15 --max-time 30 \
         -A "zimbra-backup/${ZB_VERSION}" \
         -H "Accept: application/vnd.github+json" \
@@ -251,7 +253,7 @@ zb_update_fetch_latest() {
     # Fallback: GitHub web /releases/latest redirect + SHA256SUMS (immune to 60/hr API rate limit)
     if [[ -z "$tag" ]]; then
         local eff_url=""
-        eff_url="$(curl -fsSL --proto =https --proto-redir =https \
+        eff_url="$("$upd_curl" -fsSL --proto =https --proto-redir =https \
             --connect-timeout 15 --max-time 30 \
             -A "zimbra-backup/${ZB_VERSION}" \
             -o /dev/null -w '%{url_effective}' \
@@ -264,7 +266,7 @@ zb_update_fetch_latest() {
         fi
         rel_url="${ZB_UPDATE_WEB_URL}/tag/${tag}"
         sha_url="${ZB_UPDATE_WEB_URL}/download/${tag}/SHA256SUMS"
-        if curl -fsSL --proto =https --proto-redir =https \
+        if "$upd_curl" -fsSL --proto =https --proto-redir =https \
             --connect-timeout 15 --max-time 30 \
             -A "zimbra-backup/${ZB_VERSION}" \
             -o "$sums_file" \
@@ -442,6 +444,8 @@ zb_update_install() (
     chmod 700 "$dl_dir"
 
     # Resolve expected SHA-256 before downloading package archive
+    local upd_curl
+    upd_curl="$(zb_resolve_curl_bin https)"
     local expected_sha="${ZB_UPD_SHA256:-}"
     if [[ -z "$expected_sha" && -n "${ZB_UPD_SHA_URL:-}" ]]; then
         if [[ "$ZB_UPD_SHA_URL" != "${expected_prefix}SHA256SUMS" ]]; then
@@ -449,7 +453,7 @@ zb_update_install() (
             return 1
         fi
         local sums_dl="${dl_dir}/SHA256SUMS"
-        if curl -fsSL --proto =https --proto-redir =https \
+        if "$upd_curl" -fsSL --proto =https --proto-redir =https \
             --connect-timeout 15 --max-time 30 \
             -A "zimbra-backup/${ZB_VERSION}" \
             -o "$sums_dl" \
@@ -467,7 +471,7 @@ zb_update_install() (
 
     local pkg_file="${dl_dir}/${ZB_UPD_ASSET}"
     zb_info "Downloading ${ZB_UPD_ASSET}..."
-    if ! curl -fSL --proto =https --proto-redir =https \
+    if ! "$upd_curl" -fSL --proto =https --proto-redir =https \
         --connect-timeout 15 --max-time 600 \
         -A "zimbra-backup/${ZB_VERSION}" \
         -o "$pkg_file" \

@@ -10,7 +10,7 @@ shopt -u patsub_replacement 2>/dev/null || true
 ZB_NL=$'\n'
 ZB_CR=$'\r'
 
-ZB_VERSION="0.3.34"
+ZB_VERSION="0.3.35"
 ZB_PKG_RELEASE="1"
 ZB_STATE_DIR="${ZB_STATE_DIR:-/var/lib/zimbra-backup}"
 ZB_SETTINGS_FILE="$ZB_STATE_DIR/settings.conf"
@@ -50,6 +50,9 @@ FTP_PASSWORD=""
 FTP_REMOTE_DIR="/"
 FTP_SSL="no"
 FTP_VERIFY_SSL="no"
+EXPORT_MAX_TIME=""
+IMPORT_MAX_TIME=""
+FTP_MAX_TIME=""
 
 # Shadow snapshot of global FTP settings so zb_job_load() never overwrites settings.conf values
 GLOBAL_FTP_ENABLED="no"
@@ -436,6 +439,9 @@ zb_reset_settings_defaults() {
     FTP_REMOTE_DIR="/"
     FTP_SSL="no"
     FTP_VERIFY_SSL="no"
+    EXPORT_MAX_TIME=""
+    IMPORT_MAX_TIME=""
+    FTP_MAX_TIME=""
     GLOBAL_FTP_ENABLED="no"
     GLOBAL_FTP_PROTOCOL="ftp"
     GLOBAL_FTP_HOST=""
@@ -486,6 +492,16 @@ zb_validate_settings() {
         [[ -n "$FTP_REMOTE_DIR" ]] || { zb_err "FTP_ENABLED=yes requires FTP_REMOTE_DIR"; return 1; }
         [[ "$FTP_REMOTE_DIR" =~ ^[A-Za-z0-9._/-]+$ && "$FTP_REMOTE_DIR" != *..* ]] || { zb_err "FTP_REMOTE_DIR contains invalid characters"; return 1; }
     fi
+    local _t_key _t_val
+    for _t_key in EXPORT_MAX_TIME IMPORT_MAX_TIME FTP_MAX_TIME; do
+        _t_val="${!_t_key:-}"
+        if [[ -n "$_t_val" ]]; then
+            [[ "$_t_val" =~ ^[1-9][0-9]*$ ]] && (( 10#$_t_val >= 60 && 10#$_t_val <= 604800 )) || {
+                zb_err "${_t_key} must be an integer between 60 and 604800 seconds (got: $_t_val)"
+                return 1
+            }
+        fi
+    done
     return 0
 }
 
@@ -508,7 +524,7 @@ zb_load_settings() {
         case "$key" in
             DEFAULT_BACKUP_DIR) DEFAULT_BACKUP_DIR="$value" ;;
             STORE_ROOT) DEFAULT_BACKUP_DIR="$value" ;; # legacy key alias
-            CUSTOM_RESTORE_DIR|REQUIRE_MOUNTPOINT|DISK_WARN_PERCENT|DISK_MIN_FREE_MB|TELEGRAM_ENABLED|TELEGRAM_TOKEN|TELEGRAM_CHAT_ID|TELEGRAM_THREAD_ID|EMAIL_ALERT_ENABLED|EMAIL_ALERT_TO|EMAIL_ALERT_LEVEL|HOST_LABEL|FTP_ENABLED|FTP_PROTOCOL|FTP_HOST|FTP_PORT|FTP_USER|FTP_PASSWORD|FTP_REMOTE_DIR|FTP_SSL|FTP_VERIFY_SSL)
+            CUSTOM_RESTORE_DIR|REQUIRE_MOUNTPOINT|DISK_WARN_PERCENT|DISK_MIN_FREE_MB|TELEGRAM_ENABLED|TELEGRAM_TOKEN|TELEGRAM_CHAT_ID|TELEGRAM_THREAD_ID|EMAIL_ALERT_ENABLED|EMAIL_ALERT_TO|EMAIL_ALERT_LEVEL|HOST_LABEL|FTP_ENABLED|FTP_PROTOCOL|FTP_HOST|FTP_PORT|FTP_USER|FTP_PASSWORD|FTP_REMOTE_DIR|FTP_SSL|FTP_VERIFY_SSL|EXPORT_MAX_TIME|IMPORT_MAX_TIME|FTP_MAX_TIME)
                 printf -v "$key" '%s' "$value"
                 ;;
             KEEP_FULL_COUNT|FULL_SCHEDULE|FULL_DAY|FULL_HOUR|FULL_MINUTE)
@@ -561,6 +577,9 @@ zb_save_settings() {
         printf 'FTP_REMOTE_DIR=%s\n' "$FTP_REMOTE_DIR"
         printf 'FTP_SSL=%s\n' "$FTP_SSL"
         printf 'FTP_VERIFY_SSL=%s\n' "${FTP_VERIFY_SSL:-no}"
+        if [[ -n "${EXPORT_MAX_TIME:-}" ]]; then printf 'EXPORT_MAX_TIME=%s\n' "$EXPORT_MAX_TIME"; fi
+        if [[ -n "${IMPORT_MAX_TIME:-}" ]]; then printf 'IMPORT_MAX_TIME=%s\n' "$IMPORT_MAX_TIME"; fi
+        if [[ -n "${FTP_MAX_TIME:-}" ]]; then printf 'FTP_MAX_TIME=%s\n' "$FTP_MAX_TIME"; fi
     } > "$tmp" || ! chmod 600 "$tmp" || ! mv -f -- "$tmp" "$ZB_SETTINGS_FILE"; then
         rm -f -- "$tmp" 2>/dev/null || true
         zb_err "Failed saving global configuration to $ZB_SETTINGS_FILE"
@@ -798,14 +817,26 @@ zb_lower_process_priority() {
     fi
 }
 
-# Resolve a curl binary that supports the requested protocol (e.g. sftp).
+# Return a validated transfer timeout in seconds (60..604800) or the given default.
+zb_effective_timeout() {
+    local val="${1:-}" def="${2:-7200}"
+    if [[ "$val" =~ ^[1-9][0-9]*$ ]] && (( 10#$val >= 60 && 10#$val <= 604800 )); then
+        printf '%s' "$((10#$val))"
+    else
+        printf '%s' "$def"
+    fi
+}
+
+# Resolve a curl binary that supports the requested protocol (sftp, https, ftps).
 # Under user 'zimbra', PATH puts /opt/zimbra/common/bin/curl ahead of /usr/bin/curl;
-# Zimbra's bundled curl is compiled without libssh (no sftp), whereas OS /usr/bin/curl
-# supports sftp natively on Ubuntu/Debian/RHEL/CentOS.
+# Zimbra's bundled curl is compiled without libssh (no sftp) and ships an older
+# OpenSSL/CA bundle, whereas OS /usr/bin/curl supports sftp, modern TLS, and OS CAs.
 zb_resolve_curl_bin() {
     local proto="${1:-}"
     local cur_curl=""
     cur_curl="$(command -v curl 2>/dev/null || true)"
+    local cand_list="${ZB_SYSTEM_CURL_CANDIDATES:-/usr/bin/curl /usr/local/bin/curl /bin/curl}"
+    local cand=""
     if [[ "$proto" == "sftp" ]]; then
         local ver_out=""
         [[ -n "$cur_curl" ]] && ver_out="$("$cur_curl" --version 2>/dev/null || true)"
@@ -817,11 +848,24 @@ zb_resolve_curl_bin() {
         # explicitly advertises Protocols: without sftp (or lives under /opt/zimbra/),
         # so mocked 'curl' shims in unit tests are never bypassed.
         if [[ "$cur_curl" == /opt/zimbra/* ]] || printf '%s\n' "$ver_out" | grep -qi '^Protocols:'; then
-            local cand_list="${ZB_SYSTEM_CURL_CANDIDATES:-/usr/bin/curl /usr/local/bin/curl /bin/curl}"
-            local cand=""
             for cand in $cand_list; do
                 if [[ -x "$cand" && "$cand" != "$cur_curl" ]]; then
                     if "$cand" --version 2>/dev/null | grep -qiE '^Protocols:.*[[:space:]]sftp([[:space:]]|$)'; then
+                        printf '%s\n' "$cand"
+                        return 0
+                    fi
+                fi
+            done
+        fi
+    elif [[ "$proto" == "https" || "$proto" == "ftps" ]]; then
+        # For external HTTPS (Telegram, GitHub update) and FTPS, prefer OS system curl
+        # when PATH points to Zimbra's bundled curl so up-to-date OS CA certs and TLS 1.2/1.3 are used.
+        if [[ "$cur_curl" == /opt/zimbra/* || "${ZB_PREFER_SYSTEM_CURL:-0}" == "1" ]]; then
+            local req_pat="https"
+            [[ "$proto" == "ftps" ]] && req_pat="ftps?"
+            for cand in $cand_list; do
+                if [[ -x "$cand" && "$cand" != "$cur_curl" ]]; then
+                    if "$cand" --version 2>/dev/null | grep -qiE "^Protocols:.*[[:space:]]${req_pat}([[:space:]]|$)"; then
                         printf '%s\n' "$cand"
                         return 0
                     fi

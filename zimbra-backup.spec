@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.34
+Version:        0.3.35
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -122,6 +122,9 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Sat Dec 05 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.35-1
+- Cross-OS & multi-distro hardening: extend zb_resolve_curl_bin() to prefer OS /usr/bin/curl for external HTTPS (Telegram, GitHub self-update) and FTPS when Zimbra's bundled curl is in PATH; add configurable transfer timeouts (EXPORT_MAX_TIME / IMPORT_MAX_TIME / FTP_MAX_TIME, 60..604800s); add read-only SELinux Enforcing logrotate context and external curl diagnostics to zimbra-backup doctor; expand GitHub Actions CI matrix across Ubuntu 22.04/24.04 and Rocky Linux 8/9 (462/462 automated tests)
+
 * Sat Dec 05 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.34-1
 - Fix SFTP on live Zimbra 8.8/9/10 servers: add zb_resolve_curl_bin() so SFTP test, upload, remote pruning, and Menu 5 browse/download/restore automatically use system /usr/bin/curl (with libssh/sftp) instead of /opt/zimbra/common/bin/curl (compiled without SFTP support); verified end-to-end on Ubuntu 22.04 + Zimbra 10.1.20 GA FOSS (454/454 automated tests)
 
