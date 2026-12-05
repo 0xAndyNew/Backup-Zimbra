@@ -3,6 +3,7 @@
 
 import gzip
 import hashlib
+import io
 import os
 import posixpath
 import re
@@ -55,7 +56,7 @@ RPM_FILE_MAP = [
 
 # Read original RPM from git to preserve exact tag structure
 def get_template_rpm():
-    return subprocess.check_output(['git', 'show', 'd9a109c:zimbra-backup-0.3.1-1.noarch.rpm'])
+    return subprocess.check_output(['git', '-c', f'safe.directory={os.getcwd()}', 'show', 'd9a109c:zimbra-backup-0.3.1-1.noarch.rpm'])
 
 
 def parse_header(raw_data, offset):
@@ -275,7 +276,10 @@ def main():
 
     print(f"[+] Building cpio archive and gzip payload...")
     cpio_raw = build_cpio_archive(file_contents)
-    cpio_gz = gzip.compress(cpio_raw, compresslevel=9, mtime=0)
+    gz_buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=gz_buf, compresslevel=9, mtime=0) as gzf:
+        gzf.write(cpio_raw)
+    cpio_gz = gz_buf.getvalue()
     print(f"    CPIO uncompressed: {len(cpio_raw)} bytes")
     print(f"    GZIP compressed:   {len(cpio_gz)} bytes")
 
