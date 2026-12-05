@@ -1796,6 +1796,7 @@ ZB_FTP_BASE_URL=""
 ZB_FTP_REMOTE_BASE="/"
 ZB_FTP_CURL_CFG=""
 ZB_FTP_CURL_ARGS=()
+ZB_FTP_CURL_BIN="curl"
 
 _zb_ftp_cleanup_ctx() {
     if [[ -n "${ZB_FTP_CURL_CFG:-}" && -f "$ZB_FTP_CURL_CFG" ]]; then
@@ -1803,6 +1804,7 @@ _zb_ftp_cleanup_ctx() {
     fi
     ZB_FTP_CURL_CFG=""
     ZB_FTP_CURL_ARGS=()
+    ZB_FTP_CURL_BIN="curl"
 }
 
 _zb_ftp_prepare_ctx() {
@@ -1852,6 +1854,7 @@ _zb_ftp_prepare_ctx() {
     ZB_FTP_EFF_PROTO="$proto"
     ZB_FTP_EFF_PORT="$port"
     ZB_FTP_REMOTE_BASE="$remote_dir"
+    ZB_FTP_CURL_BIN="$(zb_resolve_curl_bin "$proto")"
     ZB_FTP_CURL_ARGS=(--fail --silent --show-error --globoff --connect-timeout 15 -K "$ZB_FTP_CURL_CFG")
     if [[ "$proto" == "sftp" ]]; then
         ZB_FTP_BASE_URL="sftp://${host}:${port}"
@@ -1890,7 +1893,7 @@ _zb_ftp_is_known_file_name() {
 _zb_ftp_list_dir_entries() {
     local dir_url="$1"
     local raw="" line="" rc=0
-    raw="$(curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 25 --list-only "$dir_url" 2>/dev/null)" || rc=$?
+    raw="$("${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time 25 --list-only "$dir_url" 2>/dev/null)" || rc=$?
     (( rc == 0 )) || return "$rc"
     [[ -n "$raw" ]] || return 0
     while IFS= read -r line; do
@@ -1921,7 +1924,7 @@ _zb_ftp_browse_dir_impl() {
 
     _zb_browse_err="$(mktemp "$ZB_RUN_DIR/.ftp_br_err.XXXXXX")" || return 1
     local raw="" rc=0
-    raw="$(curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 20 --list-only "$target_url" 2>"$_zb_browse_err")" || rc=$?
+    raw="$("${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time 20 --list-only "$target_url" 2>"$_zb_browse_err")" || rc=$?
     local err_txt=""
     [[ -f "$_zb_browse_err" ]] && err_txt="$(head -n 3 "$_zb_browse_err" | tr '\r\n' ' ')"
     rm -f -- "$_zb_browse_err"
@@ -1955,7 +1958,7 @@ _zb_ftp_browse_dir_impl() {
         elif (( probe_cnt < 40 )); then
             probe_cnt=$((probe_cnt + 1))
             local sub_rc=0
-            curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 15 --list-only "${target_url}${entry}/" >/dev/null 2>&1 || sub_rc=$?
+            "${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time 15 --list-only "${target_url}${entry}/" >/dev/null 2>&1 || sub_rc=$?
             if (( sub_rc == 0 )); then
                 ZB_FTP_BROWSE_DIRS+=("${rbase_slash}${entry}/")
             else
@@ -2040,7 +2043,7 @@ _zb_ftp_fetch_manifest_at() {
     local tmp_mf="$2"
     local mf_url="${ZB_FTP_MF_URLS[$idx]:-}"
     [[ -n "$mf_url" ]] || return 1
-    curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 15 -o "$tmp_mf" "$mf_url" >/dev/null 2>&1 || return 1
+    "${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time 15 -o "$tmp_mf" "$mf_url" >/dev/null 2>&1 || return 1
     [[ -s "$tmp_mf" ]] && zb_read_manifest_meta "$tmp_mf" || return 1
 
     ZB_FTP_JOBS[$idx]="${MF_JOB_ID:-${ZB_FTP_JOBS[$idx]}}"
@@ -2067,7 +2070,7 @@ _zb_ftp_discover_backups_impl() {
 
     # Verify remote base connectivity first so auth/network errors surface clearly
     local probe_out="" probe_rc=0
-    probe_out="$(curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 20 --list-only "${ZB_FTP_BASE_URL}${ZB_FTP_REMOTE_BASE%/}/" 2>&1 >/dev/null)" || probe_rc=$?
+    probe_out="$("${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time 20 --list-only "${ZB_FTP_BASE_URL}${ZB_FTP_REMOTE_BASE%/}/" 2>&1 >/dev/null)" || probe_rc=$?
     if (( probe_rc != 0 )); then
         if (( probe_rc == 9 )) || [[ "${probe_out,,}" == *"denied"* || "${probe_out,,}" == *"550"* || "${probe_out,,}" == *"no such file"* ]]; then
             ZB_FTP_LAST_ERR="cwd_denied"
@@ -2152,7 +2155,7 @@ _zb_ftp_discover_backups_impl() {
                 valid_unpacked=1
             else
                 [[ -n "$_zb_mf_tmp" ]] || _zb_mf_tmp="$(mktemp "$ZB_RUN_DIR/.ftp_mf.XXXXXX")" || _zb_mf_tmp=""
-                if [[ -n "$_zb_mf_tmp" ]] && curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 15 -o "$_zb_mf_tmp" "${d_url}manifest" >/dev/null 2>&1 && zb_read_manifest_meta "$_zb_mf_tmp" >/dev/null 2>&1; then
+                if [[ -n "$_zb_mf_tmp" ]] && "${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time 15 -o "$_zb_mf_tmp" "${d_url}manifest" >/dev/null 2>&1 && zb_read_manifest_meta "$_zb_mf_tmp" >/dev/null 2>&1; then
                     valid_unpacked=1
                 fi
             fi
@@ -2192,7 +2195,7 @@ _zb_ftp_discover_backups_impl() {
                 else
                     disp_name="/ [unpacked]"
                 fi
-                leg_cnt="$(curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 15 "${d_url}accounts/active_accounts.txt" 2>/dev/null | awk 'NF{c++} END{print c+0}' || printf '?')"
+                leg_cnt="$("${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time 15 "${d_url}accounts/active_accounts.txt" 2>/dev/null | awk 'NF{c++} END{print c+0}' || printf '?')"
                 [[ "$leg_cnt" =~ ^[0-9]+$ ]] || leg_cnt="?"
                 if [[ -z "${seen_urls[$d_url]:-}" ]]; then
                     seen_urls["$d_url"]=1
@@ -2746,7 +2749,7 @@ _zb_ftp_download_file() {
     local file_url="$1"
     local dest_file="$2"
     local dl_err="" dl_rc=0
-    dl_err="$(curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 14400 -o "$dest_file" "$file_url" 2>&1)" || dl_rc=$?
+    dl_err="$("${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time 14400 -o "$dest_file" "$file_url" 2>&1)" || dl_rc=$?
     if (( dl_rc != 0 )); then
         zb_err "Failed downloading '${file_url##*/}' (curl exit=$dl_rc): ${dl_err:-transfer error}"
         return 1
@@ -2955,7 +2958,7 @@ _zb_ftp_download_restore_stage_impl() {
             _zb_dl_tmp_arch="${_zb_dl_pending_stage}/.dl_${aname}"
             zb_info "Downloading [$((i + 1))/${count}] ${aname} from ${ZB_FTP_EFF_PROTO}://${host}:${ZB_FTP_EFF_PORT}..."
             local dl_err="" dl_rc=0
-            dl_err="$(curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 14400 -o "$_zb_dl_tmp_arch" "$u" 2>&1)" || dl_rc=$?
+            dl_err="$("${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time 14400 -o "$_zb_dl_tmp_arch" "$u" 2>&1)" || dl_rc=$?
             if (( dl_rc != 0 )) || [[ ! -s "$_zb_dl_tmp_arch" ]]; then
                 zb_err "Failed downloading '${aname}' (curl exit=$dl_rc): ${dl_err:-empty file}"
                 return 1
@@ -2994,7 +2997,7 @@ _zb_ftp_download_restore_stage_impl() {
             fi
 
             if [[ ! -f "$step_dest/manifest" && -n "$mfu" ]]; then
-                curl "${ZB_FTP_CURL_ARGS[@]}" --max-time 20 -o "$step_dest/manifest" "$mfu" >/dev/null 2>&1 || rm -f -- "$step_dest/manifest"
+                "${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time 20 -o "$step_dest/manifest" "$mfu" >/dev/null 2>&1 || rm -f -- "$step_dest/manifest"
                 [[ -f "$step_dest/manifest" ]] && chmod 600 "$step_dest/manifest"
             fi
         fi

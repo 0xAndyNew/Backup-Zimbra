@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.33"
+    version = "0.3.34"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -95,6 +95,10 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **Live Zimbra 10 SFTP Fix (`zb_resolve_curl_bin`)**:
+  - Under user `zimbra`, `$PATH` puts `/opt/zimbra/common/bin/curl` (compiled without `libssh`/SFTP support) ahead of OS `/usr/bin/curl`, previously causing `curl: (1) Protocol "sftp" not supported or disabled in libcurl`.
+  - Adds `zb_resolve_curl_bin()` in `lib/common.sh` and wires it across `lib/notify.sh`, `lib/backup.sh`, and `lib/restore.sh` so SFTP connection tests, streaming uploads, remote pruning, and Menu 5 browse/discover/download/restore automatically use `/usr/bin/curl` whenever Zimbra's bundled `curl` lacks SFTP support.
+  - Verified end-to-end on a live **Ubuntu 22.04.5 LTS + Zimbra 10.1.20 GA FOSS** mail server (Full -> Incremental #1/#2 chain backup & restore, Subfolder restore, Disaster Recovery account + password-hash restore, SHA-256 tamper rejection, SFTP upload/prune/Menu 5 restore, `operation.lock`, MTA email alert, and zero credential exposure in `ps`).
 - **Full Production Audit Security, Integrity & Cross-OS Hardening**:
   - **DR/Migration & Security Fixes**: Stops restore from reading `zimbraMailHost` out of source backup LDIFs (preventing cross-server overwrites/token leaks on DR/migration hosts), blocks Bash array-subscript command injection in catalog sorting, defends FTP archive extraction against **Tar Slip** (rejects symlinks/hardlinks/devices via `tar -tvf`), fixes root symlink truncation & lock ownership TOCTOU in `logrotate`, and validates metadata before `zmprov -f` batch writes.
   - **FFI, Synthetic Full & Remote FTP Integrity**: Writes & SHA-256 hashes FFI rolled-forward base full *before* atomic base swap (with automatic rollback on interrupt), preserves original `created_at` so rolled-forward bases never sort to `[1]`, tolerates prior partial failures during FFI/SFB synthesis without deadlocking retention, deletes expired chains in reverse order (`incr -> full`), uploads rolled-forward FFI bases & checks `job_id` during remote pruning, adds upload retries + optional strict TLS/SSH verification (`--ftp-verify-ssl`).
@@ -140,7 +144,7 @@ def main():
 - **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 10)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **451/451** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **454/454** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`

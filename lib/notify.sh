@@ -244,8 +244,9 @@ zb_test_ftp() (
     fi
 
     # Single curl call capturing stderr without discarding $cfg beforehand
-    local curl_out="" curl_rc=0
-    curl_out="$(curl "${curl_args[@]}" "$target_url" 2>&1 >/dev/null)" || curl_rc=$?
+    local curl_bin curl_out="" curl_rc=0
+    curl_bin="$(zb_resolve_curl_bin "$proto")"
+    curl_out="$("$curl_bin" "${curl_args[@]}" "$target_url" 2>&1 >/dev/null)" || curl_rc=$?
     rm -f -- "$cfg" 2>/dev/null || true
     cfg=""
     if [[ -n "${FTP_PASSWORD:-}" ]]; then

@@ -2109,6 +2109,8 @@ zb_upload_snapshot() {
     local target_tar_url="${base_url}${enc_remote_dir}${enc_tar_name}"
     local target_mf_url="${base_url}${enc_remote_dir}${enc_mf_name}"
 
+    local curl_bin
+    curl_bin="$(zb_resolve_curl_bin "$proto")"
     zb_log "Streaming snapshot archive via $proto ($port) to: $target_tar_url (~$(zb_human_bytes "$snap_bytes"))"
     local up_start up_end up_rc=0 mf_rc=0 up_err="" up_try=1
     up_start="$(date +%s)"
@@ -2120,11 +2122,11 @@ zb_upload_snapshot() {
         set +e
         (
             set -o pipefail
-            tar -cf - -C "$snap_dir" . | curl "${curl_args[@]}" -T - "$target_tar_url"
+            tar -cf - -C "$snap_dir" . | "$curl_bin" "${curl_args[@]}" -T - "$target_tar_url"
         ) 2>"$err_file"
         up_rc=$?
         if (( up_rc == 0 )) && [[ -f "$snap_dir/manifest" ]]; then
-            curl "${curl_args[@]}" -T "$snap_dir/manifest" "$target_mf_url" >/dev/null 2>>"$err_file"
+            "$curl_bin" "${curl_args[@]}" -T "$snap_dir/manifest" "$target_mf_url" >/dev/null 2>>"$err_file"
             mf_rc=$?
             if (( mf_rc != 0 )); then
                 zb_log "WARNING: Archive uploaded, but manifest upload failed (curl exit code=$mf_rc) for $manifest_name"
@@ -2143,9 +2145,9 @@ zb_upload_snapshot() {
     if (( up_rc != 0 && mf_rc == 0 )); then
         # Clean up any partial/truncated remote .tar left behind by failed stream
         if [[ "$proto" == "sftp" ]]; then
-            curl "${curl_args[@]}" -Q "rm ${remote_dir}${tar_name}" "${base_url}${enc_remote_dir}" >/dev/null 2>&1 || true
+            "$curl_bin" "${curl_args[@]}" -Q "rm ${remote_dir}${tar_name}" "${base_url}${enc_remote_dir}" >/dev/null 2>&1 || true
         else
-            curl "${curl_args[@]}" -Q "DELE ${remote_dir}${tar_name}" "${base_url}${enc_remote_dir}" >/dev/null 2>&1 || true
+            "$curl_bin" "${curl_args[@]}" -Q "DELE ${remote_dir}${tar_name}" "${base_url}${enc_remote_dir}" >/dev/null 2>&1 || true
         fi
     fi
 
@@ -2281,8 +2283,9 @@ zb_prune_remote_storage() {
     enc_target_dir="$(zb_url_encode_path "$target_dir")"
 
     # Query existing entries on remote server
-    local list_raw
-    list_raw="$(curl "${curl_base[@]}" --list-only "${base_url}${enc_target_dir}" 2>/dev/null || true)"
+    local curl_bin list_raw
+    curl_bin="$(zb_resolve_curl_bin "$proto")"
+    list_raw="$("$curl_bin" "${curl_base[@]}" --list-only "${base_url}${enc_target_dir}" 2>/dev/null || true)"
     if [[ -z "$list_raw" ]]; then
         rm -f -- "$cfg"
         return 0
@@ -2316,7 +2319,7 @@ zb_prune_remote_storage() {
                 local victim_chain="${sorted_chains[$i]}"
                 local chain_dir="${target_dir}${victim_chain}/"
                 local cfiles_raw
-                cfiles_raw="$(curl "${curl_base[@]}" --list-only "${base_url}${chain_dir}" 2>/dev/null || true)"
+                cfiles_raw="$("$curl_bin" "${curl_base[@]}" --list-only "${base_url}${chain_dir}" 2>/dev/null || true)"
                 if [[ -n "$cfiles_raw" ]]; then
                     local f
                     while IFS= read -r f; do
@@ -2325,16 +2328,16 @@ zb_prune_remote_storage() {
                         f="${f##*/}"
                         [[ -n "$f" ]] || continue
                         if [[ "$proto" == "sftp" ]]; then
-                            curl "${curl_base[@]}" -Q "rm ${chain_dir}${f}" "${base_url}/" >/dev/null 2>&1 || true
+                            "$curl_bin" "${curl_base[@]}" -Q "rm ${chain_dir}${f}" "${base_url}/" >/dev/null 2>&1 || true
                         else
-                            curl "${curl_base[@]}" -Q "DELE ${chain_dir}${f}" "${base_url}/" >/dev/null 2>&1 || true
+                            "$curl_bin" "${curl_base[@]}" -Q "DELE ${chain_dir}${f}" "${base_url}/" >/dev/null 2>&1 || true
                         fi
                     done <<< "$cfiles_raw"
                 fi
                 if [[ "$proto" == "sftp" ]]; then
-                    curl "${curl_base[@]}" -Q "rmdir ${target_dir}${victim_chain}" "${base_url}/" >/dev/null 2>&1 || true
+                    "$curl_bin" "${curl_base[@]}" -Q "rmdir ${target_dir}${victim_chain}" "${base_url}/" >/dev/null 2>&1 || true
                 else
-                    curl "${curl_base[@]}" -Q "RMD ${target_dir}${victim_chain}" "${base_url}/" >/dev/null 2>&1 || true
+                    "$curl_bin" "${curl_base[@]}" -Q "RMD ${target_dir}${victim_chain}" "${base_url}/" >/dev/null 2>&1 || true
                 fi
                 zb_log "[FTP] Pruned expired remote chain: ${victim_chain} (retained ${keep} remote chains)"
                 i=$((i + 1))
@@ -2385,7 +2388,7 @@ zb_prune_remote_storage() {
                 local skip_other_job=0
                 if [[ -n "$job_id" ]]; then
                     local mf_head="" remote_jid=""
-                    mf_head="$(curl "${curl_base[@]}" --max-time 15 "${base_url}${enc_target_dir}${enc_mf_name}" 2>/dev/null | head -n 25 || true)"
+                    mf_head="$("$curl_bin" "${curl_base[@]}" --max-time 15 "${base_url}${enc_target_dir}${enc_mf_name}" 2>/dev/null | head -n 25 || true)"
                     if [[ -n "$mf_head" ]]; then
                         remote_jid="$(awk -F= '/^job_id=/ { gsub(/\r/, "", $2); print $2; exit }' <<< "$mf_head")"
                         if [[ -n "$remote_jid" && "$remote_jid" != "$job_id" ]]; then
@@ -2398,11 +2401,11 @@ zb_prune_remote_storage() {
                 if (( skip_other_job == 0 )); then
                     local del_rc=0
                     if [[ "$proto" == "sftp" ]]; then
-                        curl "${curl_base[@]}" -Q "rm ${target_dir}${victim_tar}" "${base_url}${enc_target_dir}" >/dev/null 2>&1 || del_rc=$?
-                        curl "${curl_base[@]}" -Q "rm ${target_dir}${victim_stem}.manifest" "${base_url}${enc_target_dir}" >/dev/null 2>&1 || true
+                        "$curl_bin" "${curl_base[@]}" -Q "rm ${target_dir}${victim_tar}" "${base_url}${enc_target_dir}" >/dev/null 2>&1 || del_rc=$?
+                        "$curl_bin" "${curl_base[@]}" -Q "rm ${target_dir}${victim_stem}.manifest" "${base_url}${enc_target_dir}" >/dev/null 2>&1 || true
                     else
-                        curl "${curl_base[@]}" -Q "DELE ${target_dir}${victim_tar}" "${base_url}${enc_target_dir}" >/dev/null 2>&1 || del_rc=$?
-                        curl "${curl_base[@]}" -Q "DELE ${target_dir}${victim_stem}.manifest" "${base_url}${enc_target_dir}" >/dev/null 2>&1 || true
+                        "$curl_bin" "${curl_base[@]}" -Q "DELE ${target_dir}${victim_tar}" "${base_url}${enc_target_dir}" >/dev/null 2>&1 || del_rc=$?
+                        "$curl_bin" "${curl_base[@]}" -Q "DELE ${target_dir}${victim_stem}.manifest" "${base_url}${enc_target_dir}" >/dev/null 2>&1 || true
                     fi
                     if (( del_rc == 0 )); then
                         zb_log "[FTP] Pruned expired remote archive: ${victim_tar} (retained ${keep} remote)"

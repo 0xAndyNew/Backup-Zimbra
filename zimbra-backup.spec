@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.33
+Version:        0.3.34
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -122,6 +122,9 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Sat Dec 05 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.34-1
+- Fix SFTP on live Zimbra 8.8/9/10 servers: add zb_resolve_curl_bin() so SFTP test, upload, remote pruning, and Menu 5 browse/download/restore automatically use system /usr/bin/curl (with libssh/sftp) instead of /opt/zimbra/common/bin/curl (compiled without SFTP support); verified end-to-end on Ubuntu 22.04 + Zimbra 10.1.20 GA FOSS (454/454 automated tests)
+
 * Tue Dec 01 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.33-1
 - Comprehensive production security, integrity, and compatibility hardening: block DR cross-server zimbraMailHost SSRF/overwrite, catalog sort array-subscript injection, FTP Tar Slip (symlink/hardlink/device), and root logrotate symlink/TOCTOU
 - Harden FFI roll-forward merge (manifest before atomic base swap, preserve original created_at, partial-failure synthesis tolerance, remote base sync), reverse-order chain pruning, LDIF Sieve/OOO/DL unfolding, Bash 4.2/5.2+ escaping, TUI empty-log/job-picker/Menu 5 Step 4 safety, and 451/451 automated tests

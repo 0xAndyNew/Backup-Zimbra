@@ -10,7 +10,7 @@ shopt -u patsub_replacement 2>/dev/null || true
 ZB_NL=$'\n'
 ZB_CR=$'\r'
 
-ZB_VERSION="0.3.33"
+ZB_VERSION="0.3.34"
 ZB_PKG_RELEASE="1"
 ZB_STATE_DIR="${ZB_STATE_DIR:-/var/lib/zimbra-backup}"
 ZB_SETTINGS_FILE="$ZB_STATE_DIR/settings.conf"
@@ -796,5 +796,40 @@ zb_lower_process_priority() {
     if command -v ionice >/dev/null 2>&1; then
         ionice -c 2 -n 7 -p "$pid" >/dev/null 2>&1 || true
     fi
+}
+
+# Resolve a curl binary that supports the requested protocol (e.g. sftp).
+# Under user 'zimbra', PATH puts /opt/zimbra/common/bin/curl ahead of /usr/bin/curl;
+# Zimbra's bundled curl is compiled without libssh (no sftp), whereas OS /usr/bin/curl
+# supports sftp natively on Ubuntu/Debian/RHEL/CentOS.
+zb_resolve_curl_bin() {
+    local proto="${1:-}"
+    local cur_curl=""
+    cur_curl="$(command -v curl 2>/dev/null || true)"
+    if [[ "$proto" == "sftp" ]]; then
+        local ver_out=""
+        [[ -n "$cur_curl" ]] && ver_out="$("$cur_curl" --version 2>/dev/null || true)"
+        if printf '%s\n' "$ver_out" | grep -qiE '^Protocols:.*[[:space:]]sftp([[:space:]]|$)'; then
+            printf '%s\n' "$cur_curl"
+            return 0
+        fi
+        # Only fall back to system curl when the active curl is a real binary that
+        # explicitly advertises Protocols: without sftp (or lives under /opt/zimbra/),
+        # so mocked 'curl' shims in unit tests are never bypassed.
+        if [[ "$cur_curl" == /opt/zimbra/* ]] || printf '%s\n' "$ver_out" | grep -qi '^Protocols:'; then
+            local cand_list="${ZB_SYSTEM_CURL_CANDIDATES:-/usr/bin/curl /usr/local/bin/curl /bin/curl}"
+            local cand=""
+            for cand in $cand_list; do
+                if [[ -x "$cand" && "$cand" != "$cur_curl" ]]; then
+                    if "$cand" --version 2>/dev/null | grep -qiE '^Protocols:.*[[:space:]]sftp([[:space:]]|$)'; then
+                        printf '%s\n' "$cand"
+                        return 0
+                    fi
+                fi
+            done
+        fi
+    fi
+    printf '%s\n' "${cur_curl:-curl}"
+    return 0
 }
 
