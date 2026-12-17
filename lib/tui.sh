@@ -2201,16 +2201,14 @@ zb_tui_settings_menu() {
                 if new_tg_en="$(zb_tui_prompt_yesno "Enable Telegram Bot alerts?" "$TELEGRAM_ENABLED")"; then
                     TELEGRAM_ENABLED="$new_tg_en"
                     if [[ "$TELEGRAM_ENABLED" == "yes" ]]; then
-                        if [[ -t 0 ]]; then
-                            local tg_tok_in="" tg_prompt="Telegram Bot Token (hidden): "
-                            [[ -n "$TELEGRAM_TOKEN" ]] && tg_prompt="Telegram Bot Token (leave blank to keep existing): "
-                            IFS= read -r -s -p "$tg_prompt" tg_tok_in || continue
-                            printf '\n'
-                            tg_tok_in="$(zb_trim "$tg_tok_in")"
-                            [[ -n "$tg_tok_in" ]] && TELEGRAM_TOKEN="$tg_tok_in"
-                        else
-                            TELEGRAM_TOKEN="$(zb_tui_prompt_default "Telegram Bot Token" "$TELEGRAM_TOKEN")" || continue
-                        fi
+                        local tg_tok_in="" tg_prompt="Telegram Bot Token: "
+                        [[ -n "$TELEGRAM_TOKEN" ]] && tg_prompt="Telegram Bot Token (leave blank to keep existing): "
+                        IFS= read -r -p "$tg_prompt" tg_tok_in || continue
+                        local tg_bp_start=$'\033[200~' tg_bp_end=$'\033[201~'
+                        tg_tok_in="${tg_tok_in//"$tg_bp_start"/}"
+                        tg_tok_in="${tg_tok_in//"$tg_bp_end"/}"
+                        tg_tok_in="$(zb_trim "$tg_tok_in")"
+                        [[ -n "$tg_tok_in" ]] && TELEGRAM_TOKEN="$tg_tok_in"
                         TELEGRAM_CHAT_ID="$(zb_tui_prompt_default "Telegram Chat ID" "$TELEGRAM_CHAT_ID")" || continue
                         TELEGRAM_THREAD_ID="$(zb_tui_prompt_default "Topic Thread ID (blank if none)" "$TELEGRAM_THREAD_ID")" || continue
                     fi

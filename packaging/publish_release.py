@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.35"
+    version = "0.3.36"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -95,6 +95,9 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **TUI Fix — Telegram Bot Token Paste Support (`Menu 7 -> 6`)**:
+  - Removes `read -s` silent mode when entering the Telegram Bot Token so pasted tokens are visible for immediate verification across SSH clients (MobaXterm, PuTTY, Windows Terminal), while still keeping the existing saved token hidden when left blank.
+  - Automatically strips terminal bracketed-paste escape sequences (`\033[200~` / `\033[201~`) and surrounding whitespace before validation.
 - **Cross-OS & Multi-Distro Production Hardening (Ubuntu 18.04-24.04, CentOS/RHEL/Rocky/Alma 7-9, Zimbra 8.8.15/9/10)**:
   - **System `curl` Auto-Resolution for External TLS & SFTP**: Extends `zb_resolve_curl_bin()` so external **HTTPS** (Telegram alerts, GitHub self-update), **FTPS** (`--ssl-reqd`), and **SFTP** automatically prefer OS `/usr/bin/curl` (modern TLS 1.2/1.3, up-to-date OS `ca-certificates`, `libssh` SFTP) whenever `/opt/zimbra/common/bin/curl` is first in `$PATH`.
   - **Configurable Transfer Timeouts for 50-100+ GB Mailboxes**: Supports optional validated overrides (`EXPORT_MAX_TIME`, `IMPORT_MAX_TIME`, `FTP_MAX_TIME` in `settings.conf` or `ZB_EXPORT_MAX_TIME`, `ZB_IMPORT_MAX_TIME`, `ZB_FTP_MAX_TIME` env vars, 60..604800s; defaults remain 7200s / 10800s / 14400s).
@@ -149,7 +152,7 @@ def main():
 - **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 10)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **462/462** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **465/465** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`

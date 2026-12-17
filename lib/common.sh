@@ -10,7 +10,7 @@ shopt -u patsub_replacement 2>/dev/null || true
 ZB_NL=$'\n'
 ZB_CR=$'\r'
 
-ZB_VERSION="0.3.35"
+ZB_VERSION="0.3.36"
 ZB_PKG_RELEASE="1"
 ZB_STATE_DIR="${ZB_STATE_DIR:-/var/lib/zimbra-backup}"
 ZB_SETTINGS_FILE="$ZB_STATE_DIR/settings.conf"
