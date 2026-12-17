@@ -225,7 +225,7 @@ zb_validate_scope_values() {
 }
 
 zb_job_validate() {
-    zb_valid_slug "$JOB_ID" || { zb_err "Invalid JOB_ID '$JOB_ID' (allowed: letters, digits, '-', '_'; max 48 chars)."; return 1; }
+    zb_valid_slug "$JOB_ID" || { zb_err "Invalid JOB_ID '$JOB_ID' (start with letter/digit/'_'; allowed: letters, digits, '.', '-', '_'; no '..'; max 128 chars)."; return 1; }
     JOB_NAME="$(zb_sanitize_line "${JOB_NAME:-Backup $JOB_ID}")"
     [[ "$JOB_NAME" != *'$('* && "$JOB_NAME" != *'`'* ]] || { zb_err "JOB_NAME contains disallowed characters."; return 1; }
     [[ "$ENABLED" == "yes" || "$ENABLED" == "no" ]] || { zb_err "ENABLED must be yes or no."; return 1; }
@@ -738,7 +738,7 @@ zb_cli_job() {
             [[ $# -ge 1 ]] || { zb_err "Usage: zimbra-backup job add <job_id> [options]"; return 1; }
             local new_id="$1"
             shift
-            zb_valid_slug "$new_id" || { zb_err "Invalid Job ID: $new_id"; return 1; }
+            zb_valid_slug "$new_id" || { zb_err "Invalid Job ID '$new_id' (start with letter/digit/'_'; allowed: letters, digits, '.', '-', '_'; no '..'; max 128 chars)."; return 1; }
             if [[ -f "$(zb_job_file "$new_id")" ]]; then
                 zb_err "Job '$new_id' already exists. Use 'zimbra-backup job edit $new_id' to modify it."
                 return 1

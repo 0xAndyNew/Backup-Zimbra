@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build zimbra-backup RPM package for v0.3.36."""
+"""Build zimbra-backup RPM package for v0.3.37."""
 
 import gzip
 import hashlib
@@ -12,7 +12,7 @@ import subprocess
 import time
 
 
-VERSION = "0.3.36"
+VERSION = "0.3.37"
 RELEASE = "1"
 
 

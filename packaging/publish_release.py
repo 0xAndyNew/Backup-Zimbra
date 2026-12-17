@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.36"
+    version = "0.3.37"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -95,6 +95,9 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **Job ID Naming & TUI Auto-Suggest Fix (`zb_valid_slug` & Create Job Wizard)**:
+  - Expands valid `JOB_ID` length from 48 to **128 characters** and allows **dots (`.`)** (e.g. `mail.domain.vn`) and **leading underscores (`_`)**, while continuing to reject `..`, leading `.`/`-`, trailing `.`, spaces, and shell/cron metacharacters.
+  - When invalid characters or spaces are entered in the TUI Create Job wizard, automatically suggests a sanitized slug as the next prompt default so you can press Enter to accept it (free-form notes can be stored in Job Description).
 - **TUI Fix — Telegram Bot Token Paste Support (`Menu 7 -> 6`)**:
   - Removes `read -s` silent mode when entering the Telegram Bot Token so pasted tokens are visible for immediate verification across SSH clients (MobaXterm, PuTTY, Windows Terminal), while still keeping the existing saved token hidden when left blank.
   - Automatically strips terminal bracketed-paste escape sequences (`\033[200~` / `\033[201~`) and surrounding whitespace before validation.
@@ -152,7 +155,7 @@ def main():
 - **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 10)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **465/465** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **467/467** automated end-to-end tests with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`

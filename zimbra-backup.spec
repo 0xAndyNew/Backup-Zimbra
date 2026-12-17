@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.36
+Version:        0.3.37
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -122,6 +122,9 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Thu Dec 17 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.37-1
+- Job ID fix: expand zb_valid_slug() to allow dots, leading underscore, and up to 128 chars (still blocking '..', leading '.'/'-', trailing '.', spaces, and shell/cron chars), and auto-suggest sanitized slug defaults in TUI job creation wizard (467/467 automated tests)
+
 * Thu Dec 17 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.36-1
 - TUI fix: echo Telegram Bot Token input on paste/typing (remove read -s) while keeping existing token hidden when left blank, and strip bracketed-paste markers (465/465 automated tests)
 

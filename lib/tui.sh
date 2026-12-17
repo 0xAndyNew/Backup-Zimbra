@@ -462,10 +462,22 @@ zb_tui_job_create() {
     zb_job_reset_defaults
     zb_tui_header "CREATE NEW BACKUP JOB (6-STEP WIZARD)"
 
+    local id_default="daily-backup"
     while true; do
-        JOB_ID="$(zb_tui_prompt_default "1. Job ID (letters/digits/-/_)" "daily-backup")" || return 0
+        JOB_ID="$(zb_tui_prompt_default "1. Job ID (letters/digits/./-/_)" "$id_default")" || return 0
         if ! zb_valid_slug "$JOB_ID"; then
-            zb_warn "Invalid Job ID. Use only letters, digits, '-', '_' (max 48 chars)."
+            zb_warn "Invalid Job ID. Start with letter/digit/'_'; use only letters, digits, '.', '-', '_' (no '..', max 128 chars; no spaces/special chars)."
+            local suggested=""
+            suggested="$(printf '%s' "$JOB_ID" | LC_ALL=C tr -cs 'A-Za-z0-9._-' '-')"
+            while [[ "$suggested" == *..* ]]; do suggested="${suggested//../.}"; done
+            while [[ "$suggested" == -* || "$suggested" == .* ]]; do suggested="${suggested#[-.]}"; done
+            while [[ "$suggested" == *- || "$suggested" == *. ]]; do suggested="${suggested%[-.]}"; done
+            suggested="${suggested:0:128}"
+            while [[ "$suggested" == *- || "$suggested" == *. ]]; do suggested="${suggested%[-.]}"; done
+            if zb_valid_slug "$suggested" && [[ ! -f "$(zb_job_file "$suggested")" ]]; then
+                zb_msg "   -> Tip: press Enter to use '$suggested' (spaces/notes can go in Job Description)."
+                id_default="$suggested"
+            fi
             continue
         fi
         if [[ -f "$(zb_job_file "$JOB_ID")" ]]; then

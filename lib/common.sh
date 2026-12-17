@@ -10,7 +10,7 @@ shopt -u patsub_replacement 2>/dev/null || true
 ZB_NL=$'\n'
 ZB_CR=$'\r'
 
-ZB_VERSION="0.3.36"
+ZB_VERSION="0.3.37"
 ZB_PKG_RELEASE="1"
 ZB_STATE_DIR="${ZB_STATE_DIR:-/var/lib/zimbra-backup}"
 ZB_SETTINGS_FILE="$ZB_STATE_DIR/settings.conf"
@@ -303,7 +303,7 @@ zb_same_filesystem() {
 
 zb_valid_slug() {
     local s="${1-}"
-    [[ "$s" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$ ]]
+    [[ "$s" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ && "$s" != *..* && "$s" != *. ]]
 }
 
 zb_valid_email() {
