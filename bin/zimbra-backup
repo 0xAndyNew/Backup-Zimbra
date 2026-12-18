@@ -90,7 +90,7 @@ USAGE:
      zimbra-backup backup inspect <index|backup_id|path> [--job <id> | --dir /path] [--search keyword]
      zimbra-backup backup verify <index|backup_id|path> [--job <id> | --dir /path]
      zimbra-backup backup user <email1,email2> [--dir /path] [--require-mount yes|no]
-     zimbra-backup backup clean-pending [--dir /path]
+     zimbra-backup backup clean-pending [--dir /path] [--dry-run]
 
   4. Granular Restore:
      zimbra-backup restore --from <index|backup_id|path> [--job <job_id> | --dir /custom/path]
@@ -98,7 +98,9 @@ USAGE:
          [--target-user <dest_email>]
          [--only all|mailbox|ldap]
          [--mode skip|subfolder|modify|reset] [--subfolder-name Restore_2026]
-         [--dry-run] [--yes]
+         [--allow-activation] [--create-missing] [--dry-run] [--yes]
+     Inactive destinations require --allow-activation. Mailbox-only restore
+     requires an existing account unless --create-missing is explicitly set.
 
   5. Status, Health Check & Logs:
      zimbra-backup status

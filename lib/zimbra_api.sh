@@ -1884,8 +1884,8 @@ zb_import_mailbox_archive() {
 # Non-intrusive, 100% read-only diagnostic check of Zimbra connectivity, SSL/HTTP fallback,
 # storage safety, /opt/zimbra disk isolation, process scheduling tools, and crontab integrity.
 zb_run_doctor() (
-    zb_load_settings || true
-    zb_ensure_state_dirs || return 1
+    zb_load_settings || { zb_err "Settings could not be validated."; return 1; }
+    zb_begin_run_dir || return 1
 
     local pass_cnt=0 warn_cnt=0 fail_cnt=0
     local cron_tmp=""
@@ -1893,7 +1893,7 @@ zb_run_doctor() (
         local rc=$?
         trap - EXIT INT TERM HUP
         zb_cleanup_auth_token
-        [[ -n "$cron_tmp" && -f "$cron_tmp" ]] && rm -f -- "$cron_tmp" 2>/dev/null || true
+        zb_cleanup_run_dir_temps
         return "$rc"
     }
     trap cleanup_doctor EXIT
@@ -1906,7 +1906,7 @@ zb_run_doctor() (
 
     zb_msg "============================================================"
     zb_msg "ZIMBRA-BACKUP SYSTEM & SAFETY HEALTH CHECK (v${ZB_VERSION})"
-    zb_msg "Mode: 100% Read-Only (zero writes to Zimbra or Crontab)"
+    zb_msg "Mode: local scratch files and SOAP/REST probes, no Zimbra or cron changes"
     zb_msg "============================================================"
 
     zb_msg ""
@@ -2023,8 +2023,18 @@ zb_run_doctor() (
     zb_msg "4. Zimbra Crontab Safety:"
     if command -v crontab >/dev/null 2>&1; then
         cron_tmp="$(mktemp "$ZB_RUN_DIR/.doc_cron.XXXXXX")"
-        crontab -l > "$cron_tmp" 2>/dev/null || : > "$cron_tmp"
-        if awk '
+        local cron_read=1
+        if ! LC_ALL=C crontab -l > "$cron_tmp" 2>"$ZB_RUN_DIR/cron.err"; then
+            cron_read=0
+            if [[ ! -s "$cron_tmp" ]] && grep -qi 'no crontab for ' "$ZB_RUN_DIR/cron.err"; then
+                _doc_warn "No crontab installed"
+            else
+                _doc_fail "Cannot read crontab. Schedule not verified."
+            fi
+        fi
+        if (( cron_read == 0 )); then
+            : > "$cron_tmp"
+        elif awk '
             BEGIN { in_blk = 0; bad = 0 }
             index($0, "# BEGIN zimbra-backup") == 1 { if (in_blk) bad = 1; in_blk = 1; next }
             index($0, "# END zimbra-backup") == 1   { if (!in_blk) bad = 1; in_blk = 0; next }
@@ -2035,13 +2045,40 @@ zb_run_doctor() (
         else
             _doc_fail "Unbalanced zimbra-backup markers detected in crontab (run: zimbra-backup cron sync)"
         fi
-        rm -f -- "$cron_tmp"
-        cron_tmp=""
+        :
     else
         _doc_warn "Command 'crontab' not installed"
     fi
 
     zb_msg ""
+    local jid job_target req expected pending_status
+    while IFS= read -r jid; do
+        [[ -n "$jid" ]] || continue
+        if ! zb_job_load "$jid" >/dev/null 2>&1; then
+            _doc_fail "Invalid job configuration: $jid"
+            continue
+        fi
+        [[ "$ENABLED" == yes ]] || continue
+        if [[ "$SCHEDULE_KIND" != off ]]; then
+            expected="$CRON_EXPR $ZB_BIN_PATH job run $JOB_ID --cron >/dev/null 2>&1"
+            if [[ ! -s "$cron_tmp" ]] || ! grep -Fxq -- "$expected" "$cron_tmp"; then
+                _doc_fail "Missing or mismatched schedule: $jid"
+            fi
+        fi
+        job_target="$(zb_job_effective_target_dir)"
+        req="$JOB_REQUIRE_MOUNT"
+        [[ "$req" != inherit ]] || req="$REQUIRE_MOUNTPOINT"
+        if ! zb_check_backup_dir "$job_target" "$req" no >/dev/null 2>&1 ||
+           ! zb_check_disk_space "$job_target" "$DISK_WARN_PERCENT" "$DISK_MIN_FREE_MB" >/dev/null 2>&1; then
+            _doc_fail "Job storage unavailable or below minimum: $jid"
+        fi
+        if [[ -d "$(zb_job_storage_root)/.ffi-recovery-$jid" ]]; then
+            _doc_fail "Interrupted FFI merge: review recovery directory for $jid"
+        fi
+    done < <(zb_job_list_ids)
+    for pending_status in "$ZB_STATE_DIR"/status-recovery.*; do
+        if [[ -s "$pending_status" ]]; then _doc_warn "Check unresolved restore status: $pending_status"; fi
+    done
     zb_msg "5. Lock Status, SELinux & Staging Hygiene:"
     if [[ -f "$ZB_LOCK_FILE" ]] && command -v flock >/dev/null 2>&1 && ! ( exec 9<"$ZB_LOCK_FILE" && flock -n 9 ) 2>/dev/null; then
         _doc_warn "operation.lock is currently held (a backup or restore job is actively running)"
@@ -2074,7 +2111,7 @@ zb_run_doctor() (
     if (( pend_cnt == 0 )); then
         _doc_pass "No leftover '.pending.*' staging directories found"
     else
-        _doc_warn "Found ${pend_cnt} leftover '.pending.*' staging director(ies) (run: zimbra-backup backup clean-pending)"
+        _doc_warn "Found ${pend_cnt} leftover '.pending.*' staging director(ies) (review with: zimbra-backup backup clean-pending --dry-run)"
     fi
 
     zb_msg ""

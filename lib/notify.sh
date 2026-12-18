@@ -286,7 +286,7 @@ Server         : ${host}
 Timestamp      : ${ts}
 Engine         : zimbra-backup v${ZB_VERSION}
 ============================================================"
-    zb_send_telegram "$full_msg" || true
+    zb_send_telegram "$full_msg" || zb_warn "Notification failure: Telegram"
     local send_email=0
     if [[ "${EMAIL_ALERT_ENABLED:-no}" == "yes" && -n "${EMAIL_ALERT_TO:-}" ]]; then
         if [[ "${EMAIL_ALERT_LEVEL:-all}" == "all" ]]; then
@@ -296,6 +296,6 @@ Engine         : zimbra-backup v${ZB_VERSION}
         fi
     fi
     if (( send_email == 1 )); then
-        zb_send_email_alert "${icon} Zimbra Backup (${host}): ${title}" "$full_msg" || true
+        zb_send_email_alert "${icon} Zimbra Backup (${host}): ${title}" "$full_msg" || zb_warn "Notification failure: email"
     fi
 }

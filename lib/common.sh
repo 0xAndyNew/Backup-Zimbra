@@ -10,7 +10,7 @@ shopt -u patsub_replacement 2>/dev/null || true
 ZB_NL=$'\n'
 ZB_CR=$'\r'
 
-ZB_VERSION="0.3.37"
+ZB_VERSION="0.3.38"
 ZB_PKG_RELEASE="1"
 ZB_STATE_DIR="${ZB_STATE_DIR:-/var/lib/zimbra-backup}"
 ZB_SETTINGS_FILE="$ZB_STATE_DIR/settings.conf"
@@ -695,60 +695,21 @@ zb_check_disk_space() {
     return 0
 }
 
-# Remove transient helper/marker files & dirs in $ZB_RUN_DIR when the exclusive operation.lock holder exits.
-# Note: Never delete .cron_* / .tg_* / .ftp_test.* here because cron sync and notify run outside operation.lock
-# and clean up their own temp files via dedicated traps.
+# Isolate workers, temporary credentials and restore selections within each run.
+# Keep the operation lock outside the private directory.
+zb_begin_run_dir() {
+    zb_ensure_state_dirs || return 1
+    local scratch
+    scratch="$(mktemp -d "$ZB_RUN_DIR/.run.XXXXXXXX")" || return 1
+    ZB_OWN_RUN_DIR="$scratch"
+    ZB_RUN_DIR="$scratch"
+}
+
 zb_cleanup_run_dir_temps() {
-    [[ -d "$ZB_RUN_DIR" && ! -L "$ZB_RUN_DIR" ]] || return 0
-    if (( ZB_LOCK_ACQUIRED == 1 )); then
-        rm -rf -- \
-            "$ZB_RUN_DIR"/.cf_* \
-            "$ZB_RUN_DIR"/.jvm_worker.lock \
-            "$ZB_RUN_DIR"/.soap_* \
-            "$ZB_RUN_DIR"/.uauth.* \
-            "$ZB_RUN_DIR"/.uimport.* \
-            "$ZB_RUN_DIR"/.zm_auth* \
-            "$ZB_RUN_DIR"/.zmsoap_auth_err.* \
-            "$ZB_RUN_DIR"/.zmprov_ga_out.* \
-            "$ZB_RUN_DIR"/.zmprov_ga_batch.* \
-            "$ZB_RUN_DIR"/.zmm_err* \
-            "$ZB_RUN_DIR"/.zmp_* \
-            "$ZB_RUN_DIR"/.fc_* \
-            "$ZB_RUN_DIR"/.ftp_up.* \
-            "$ZB_RUN_DIR"/.ftp_prune.* \
-            "$ZB_RUN_DIR"/.ftp_rest.* \
-            "$ZB_RUN_DIR"/.ftp_mf.* \
-            "$ZB_RUN_DIR"/.verify_sha* \
-            "$ZB_RUN_DIR"/.cat_sort.* \
-            "$ZB_RUN_DIR"/.ldif_* \
-            "$ZB_RUN_DIR"/.dl_mem.* \
-            "$ZB_RUN_DIR"/.dl_batch.* \
-            "$ZB_RUN_DIR"/.dl_bout.* \
-            "$ZB_RUN_DIR"/.dls.* \
-            "$ZB_RUN_DIR"/.doms.* \
-            "$ZB_RUN_DIR"/.dom_batch.* \
-            "$ZB_RUN_DIR"/.dom_bout.* \
-            "$ZB_RUN_DIR"/.all_acc.* \
-            "$ZB_RUN_DIR"/.filtered_acc.* \
-            "$ZB_RUN_DIR"/.valid_accs.* \
-            "$ZB_RUN_DIR"/.sig_accs.* \
-            "$ZB_RUN_DIR"/.chain_arch_accs.* \
-            "$ZB_RUN_DIR"/.gone_accs.* \
-            "$ZB_RUN_DIR"/.kept_accs.* \
-            "$ZB_RUN_DIR"/.synth_accs.* \
-            "$ZB_RUN_DIR"/.incr_ff_accs.* \
-            "$ZB_RUN_DIR"/.gsig* \
-            "$ZB_RUN_DIR"/.acc_raw.* \
-            "$ZB_RUN_DIR"/.workers_fail.* \
-            "$ZB_RUN_DIR"/.synth_fail.* \
-            "$ZB_RUN_DIR"/.b_* \
-            "$ZB_RUN_DIR"/.rest_* \
-            "$ZB_RUN_DIR"/.st_* \
-            "$ZB_RUN_DIR"/.raw_* \
-            "$ZB_RUN_DIR"/.exist_* \
-            "$ZB_RUN_DIR"/.deferred_status.* 2>/dev/null || true
-    fi
-    return 0
+    local owned="${ZB_OWN_RUN_DIR:-}"
+    [[ -n "$owned" && "$owned" == "$ZB_RUN_DIR" && ! -L "$owned" ]] || return 0
+    [[ "${owned%/*}" == "$ZB_STATE_DIR/run" && "${owned##*/}" == .run.???????? ]] || return 1
+    rm -rf -- "$owned"
 }
 
 zb_acquire_lock() {
@@ -761,7 +722,7 @@ zb_acquire_lock() {
     fi
     exec 9>"$lock_file" || { zb_err "Cannot open lock file: $lock_file"; return 1; }
     if ! flock -n 9; then
-        exec 9>&- 2>/dev/null || true
+        exec 9>&-
         zb_err "Another backup or restore process is currently running (lock: $lock_file)."
         return 1
     fi

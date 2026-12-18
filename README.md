@@ -1,4 +1,4 @@
-# Zimbra Backup & Restore (`zimbra-backup` v0.3.37)
+# Zimbra Backup & Restore (`zimbra-backup` v0.3.38)
 
 [![Release](https://img.shields.io/github/v/release/0xAndyNew/Backup-Zimbra?color=brightgreen&label=Release)](https://github.com/0xAndyNew/Backup-Zimbra/releases)
 [![CI](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml)
@@ -8,9 +8,18 @@
 [![Packages](https://img.shields.io/badge/Packages-RPM_%7C_DEB-success.svg)]()
 [![Bash](https://img.shields.io/badge/Bash-4.2%2B-lightgrey.svg)]()
 [![Encoding](https://img.shields.io/badge/Encoding-100%25_Pure_7--bit_ASCII-brightgreen.svg)]()
-[![Tests](https://img.shields.io/badge/Tests-467%2F467_Passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-457%2F457_Passing-brightgreen.svg)](./KE_HOACH_KIEM_TRA_ZIMBRA.md)
 
 > 🌐 **[English Documentation](README_EN.md)** | **[Tài liệu Tiếng Việt](README.md)** | **[Hướng dẫn sử dụng chi tiết từng bước](HUONG_DAN_SU_DUNG.md)**
+
+### Lưu ý cho mã nguồn chưa phát hành
+
+Xem [kế hoạch kiểm tra và kết quả sửa](./KE_HOACH_KIEM_TRA_ZIMBRA.md) trước khi nâng cấp. Các gói đã phát hành trước đó chưa bao gồm các thay đổi dưới đây.
+
+- Công cụ dọn bản cũ sau khi xác minh bản mới, kể cả khi cấu hình `PRUNE_TIMING=before`. Bản `PARTIAL` không kích hoạt dọn hoặc tải lên. Dự trù thêm dung lượng cho bản cũ, bản mới và dữ liệu gộp.
+- `restore --dry-run` kiểm tra tệp đã chọn và không ghi vào Zimbra. Với `--only mailbox`, chỉ thêm `--create-missing` khi chấp nhận tạo tài khoản và tên miền còn thiếu. Nhập thư vào tài khoản đang ngừng hoạt động cần `--allow-activation`. Cờ `--yes` không cấp hai quyền này.
+- FTP/SFTP dùng thư mục riêng theo máy và tác vụ. Giữ nguyên kho cũ và kiểm tra đủ chuỗi ở đích mới. Nếu thiếu bản nền, dự kiến một lần Full trong khung giờ đã đánh giá tải.
+- Nếu thấy `status-recovery.*` hoặc `.ffi-recovery-*`, giữ nguyên dữ liệu và kiểm tra nhật ký trước khi thử lại. Xem trước bằng `backup clean-pending --dry-run`.
 
 Bộ công cụ đóng gói `.rpm` và `.deb` hợp nhất chuyên nghiệp dành cho máy chủ **Zimbra Collaboration Open Source Edition (8.8.15, 9, 10)** trên **Ubuntu 18.04, 20.04, 22.04 LTS** và **CentOS / RHEL / AlmaLinux / Rocky Linux 7, 8, 9**. Trang bị **Giao diện Menu tương tác TUI (100% Pure 7-bit ASCII — không bao giờ lỗi font `□` trên mọi SSH / VM Console)** cùng hệ thống **CLI tự động hóa** đầy đủ và cơ chế an toàn `--yes`.
 
@@ -35,7 +44,7 @@ curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/dow
 ### 3. Khởi động giao diện, Chẩn đoán an toàn & Kiểm tra cập nhật:
 ```bash
 zimbra-backup                # Mở Menu TUI (mục 9 cập nhật, mục 10 chẩn đoán hệ thống)
-zimbra-backup doctor         # Kiểm tra tổng thể an toàn hệ thống (100% Read-Only)
+zimbra-backup doctor         # Chẩn đoán có truy vấn dịch vụ và tạo tệp tạm
 zimbra-backup update --check # Chỉ kiểm tra xem đã là bản mới nhất chưa
 sudo zimbra-backup update    # Kiểm tra & hỏi xác nhận [y/N] trước khi cập nhật riêng zimbra-backup
 ```
@@ -65,7 +74,7 @@ sudo dpkg -P zimbra-backup
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.37) - mail.domain.com
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.38) - mail.domain.com
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -89,7 +98,7 @@ Select [0-10]:
 
 ## 📊 Bảng so sánh tính năng vượt trội
 
-| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.37 |
+| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.38 |
 |---|:---:|:---:|:---:|
 | **Chi phí bản quyền** | Miễn phí | Rất đắt đỏ theo năm | **100% Miễn phí & Open Source (MIT)** |
 | **Gói cài đặt chuẩn OS** | ❌ Không có (file rời) | Có | **✅ Đầy đủ gói RPM & DEB** |
@@ -124,8 +133,8 @@ Select [0-10]:
    - Lưu trạng thái lỗi chứng chỉ SSL PKIX để không bao giờ gọi lại `zmsoap` dư thừa, hoạt động trơn tru trên cả server hết hạn SSL lẫn thuần HTTP (`8080/80`), đồng thời bảo vệ dung lượng tối thiểu khi lưu chung phân vùng với `/opt/zimbra`.
 4. **Tự Phục Hồi Chuỗi & Chịu Lỗi Cục Bộ Thông Minh (Partial-Success Self-Healing)**:
    - Khi 1–2 hòm thư gặp lỗi cục bộ (ví dụ đang `maintenance`) hoặc bị xóa giữa chừng (`NO_SUCH_ACCOUNT`), hệ thống giữ nguyên an toàn bản sao lưu của toàn bộ các tài khoản còn lại, gửi cảnh báo `[WARN]` nêu đích danh tài khoản lỗi và tự động xuất bù bản `Full` cho tài khoản đó (cũng như mọi tài khoản mới tạo) ở lần chạy kế tiếp.
-5. **Chẩn Đoán An Toàn Hệ Thống `zimbra-backup doctor` (100% Read-Only)**:
-   - Kiểm tra nhanh toàn diện 5 lớp bảo vệ (quyền tiến trình & `renice`/`ionice`, xác thực SOAP/SSL/REST, an toàn phân vùng lưu trữ & `/opt/zimbra`, tính toàn vẹn Crontab Zimbra, và trạng thái khóa/thư mục tạm) mà không ghi bất kỳ thay đổi nào lên server.
+5. **Chẩn Đoán An Toàn Hệ Thống `zimbra-backup doctor`**:
+   - Kiểm tra nhanh toàn diện 5 lớp bảo vệ (quyền tiến trình & `renice`/`ionice`, xác thực SOAP/SSL/REST, an toàn phân vùng lưu trữ & `/opt/zimbra`, tính toàn vẹn Crontab Zimbra, và trạng thái khóa/thư mục tạm) có sử dụng tệp tạm cục bộ. Không sửa cấu hình tên miền, tài khoản hoặc lịch chạy.
 6. **Kiểm Tra & Tự Cập Nhật Phiên Bản (`TUI Mục 9` & `zimbra-backup update`)**:
    - Giữ trọn vẹn tính năng tự kiểm tra & nâng cấp qua GitHub Releases có xác nhận `[y/N]` + xác minh SHA-256, tương thích Ubuntu Zero-APT (`mawk | gawk`), 100% Pure 7-bit ASCII và chuẩn LF trên toàn bộ 16 file đóng gói.
 
@@ -157,10 +166,10 @@ Select [0-10]:
    - Quản lý số bản lưu FTP độc lập (`FTP_KEEP_COUNT`), tự động dọn dẹp file cũ trên FTP và bảo toàn 100% bản lưu cục bộ tại Local.
    - Chống Safe Links URL rewriting: loại bỏ tiền tố `://` trong thông báo, ngăn chặn Microsoft 365 Defender ATP làm vỡ layout email.
 
-6. **Sao lưu & Khôi phục chuẩn xác 100% dữ liệu Zimbra**:
+6. **Sao lưu và khôi phục hộp thư cùng cấu hình LDAP**:
    - Giải mã dòng gập LDIF chuẩn RFC 2849 + Base64 UTF-8, bảo toàn tên hiển thị tiếng Việt (`displayName`), mật khẩu băm (`userPassword`), hạn ngạch (`zimbraMailQuota`), Alias, thành viên Distribution List (`zmprov -l gdlm`), chữ ký HTML/text (`zmprov -l gsig`), quyền Admin và bộ lọc Sieve nhiều dòng.
    - Thuộc tính đa trị (`zimbraMailForwardingAddress`) được bảo toàn với tiền tố `+` khi khôi phục để không ghi đè dữ liệu cũ.
-   - Tài khoản `closed` được khôi phục qua cơ chế *Deferred Status* (tạm thời đặt `maintenance` khi nạp mailbox để tránh lỗi REST `account.ACCOUNT_INACTIVE`, sau đó hoàn trả `closed`).
+   - Khi nhập hộp thư vào tài khoản đích đang ngừng hoạt động, `--allow-activation` cho phép tạm chuyển tài khoản sang `active`. Công cụ kiểm tra trạng thái sau khi trả lại và giữ nhật ký nếu chưa xác nhận được.
 
 7. **Khôi phục linh hoạt đa kịch bản**:
    - Khôi phục **Toàn bộ máy chủ**, **Theo Domain**, hoặc **Chọn 1 / nhiều User cụ thể**.

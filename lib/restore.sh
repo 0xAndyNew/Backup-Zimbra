@@ -148,7 +148,7 @@ zb_discover_backups() {
     ZB_CAT_CHAINS=()
     ZB_CAT_SEQS=()
 
-    zb_load_settings || true
+    zb_load_settings || return 1
 
     if [[ -n "$custom_dir" && -n "$filter_job" ]]; then
         zb_err "Cannot combine --dir and --job; choose either a backup job or a custom directory."
@@ -337,7 +337,11 @@ zb_resolve_restore_chain() {
         target_dir="$(cd "$target_dir" && pwd)"
     fi
 
-    if [[ -f "$target_dir/manifest" ]] && zb_read_manifest_meta "$target_dir/manifest"; then
+    if [[ -f "$target_dir/manifest" ]]; then
+        zb_read_manifest_meta "$target_dir/manifest" || return 1
+        if [[ "$MF_FORMAT" == zb-backup-v2 && "$MF_BACKUP_TYPE" != incr ]]; then
+            zb_validate_chain "$target_dir" || { zb_err "Invalid full snapshot metadata."; return 1; }
+        fi
         if [[ "$MF_BACKUP_TYPE" == "incr" ]]; then
             local chain_parent="${target_dir%/*}"
             local target_chain_id="${MF_CHAIN_ID:-}"
@@ -396,6 +400,11 @@ zb_resolve_restore_chain() {
                 zb_err "Incomplete incremental chain for '$target_dir' (found ${found_steps} steps, expected $((target_seq_num + 1)))."
                 return 1
             fi
+            zb_validate_chain "${ZB_RESTORE_CHAIN_DIRS[@]}" || {
+                ZB_RESTORE_CHAIN_DIRS=()
+                zb_err "Invalid backup parent, source or checkpoint sequence."
+                return 1
+            }
             local last_resolved="${ZB_RESTORE_CHAIN_DIRS[$((${#ZB_RESTORE_CHAIN_DIRS[@]} - 1))]}"
             if [[ "$last_resolved" != "$target_dir" ]]; then
                 ZB_RESTORE_CHAIN_DIRS=()
@@ -525,10 +534,12 @@ zb_select_restore_accounts() {
                     if [[ -n "$matched_u" ]]; then
                         printf '%s\n' "$matched_u" >> "$out_file"
                     else
-                        zb_warn "Account or distribution list '$u' not found in backup snapshot ($snap_dir)."
+                        zb_err "Requested account or list missing: $u"
+                        return 1
                     fi
                 else
-                    zb_warn "Account or distribution list '$u' not found in backup snapshot ($snap_dir)."
+                    zb_err "Requested account or list missing: $u"
+                    return 1
                 fi
             done
             LC_ALL=C sort -u -o "$out_file" "$out_file"
@@ -676,7 +687,7 @@ zb_apply_restored_signature() {
     fi
     (( ${#sig_args[@]} > 0 )) || return 0
     zb_zmprov_write csig "$acct" "$sig_name" "${sig_args[@]}" || \
-        zb_zmprov_write msig "$acct" "$sig_name" "${sig_args[@]}" || true
+        zb_zmprov_write msig "$acct" "$sig_name" "${sig_args[@]}"
 }
 
 # Restore LDAP metadata (domains, accounts, attrs, hashes, aliases, DLs, signatures, Sieve, admins)
@@ -689,6 +700,7 @@ zb_restore_ldap_metadata() {
     local only_part="${6:-all}"
     local restore_mode="${7:-modify}"
 
+    local metadata_failed=0
     local legacy_ext_dir=""
     legacy_ext_dir="$(mktemp -d "$ZB_RUN_DIR/.legacy_ext.XXXXXX")" || return 1
     ZB_RESTORE_LEGACY_TMP="$legacy_ext_dir"
@@ -721,7 +733,7 @@ zb_restore_ldap_metadata() {
     done 3< "$req_doms"
     if ! zb_zmprov_batch "$b_doms"; then
         zb_warn "Warning while creating one or more domains"
-        ZB_EXIST_DOMS_READY=0
+        return 1
     elif [[ -s "$b_doms" && -n "${ZB_EXIST_DOMS_FILE:-}" && -f "$ZB_EXIST_DOMS_FILE" ]]; then
         awk '/^cd / { print tolower($2) }' "$b_doms" >> "$ZB_EXIST_DOMS_FILE"
     fi
@@ -760,7 +772,7 @@ zb_restore_ldap_metadata() {
     done 3< "$acc_list_file"
     if ! zb_zmprov_batch "$b_ca"; then
         zb_warn "Warning while creating one or more accounts"
-        ZB_EXIST_ACCS_READY=0
+        return 1
     elif [[ -s "$b_ca" && -n "${ZB_EXIST_ACCS_FILE:-}" && -f "$ZB_EXIST_ACCS_FILE" ]]; then
         awk '/^ca / { print tolower($2) }' "$b_ca" >> "$ZB_EXIST_ACCS_FILE"
     fi
@@ -791,12 +803,13 @@ zb_restore_ldap_metadata() {
             fi
             if [[ "$only_part" != "ldap" ]]; then
                 local redir_st=""
-                redir_st="$(zmprov -l ga "$dest_email" zimbraAccountStatus </dev/null 2>/dev/null | awk '/^zimbraAccountStatus:/{print $2}' | tr -d '\r' || true)"
+                redir_st="$(zb_read_account_status "$dest_email")" || return 1
                 if [[ -n "$redir_st" && "$redir_st" != "active" ]]; then
+                    (( allow_activation )) || { zb_err "Inactive destination. Use --allow-activation only if approved."; return 1; }
                     if [[ -n "$deferred_status_file" ]]; then
-                        printf '%s\t%s\n' "$dest_email" "$redir_st" >> "$deferred_status_file"
+                        printf '%s\t%s\n' "$dest_email" "$redir_st" >> "$deferred_status_file" || return 1
                     fi
-                    printf 'ma %s zimbraAccountStatus active\n' "$dest_email" >> "$b_act"
+                    printf 'ma %s zimbraAccountStatus active\n' "$dest_email" >> "$b_act" || return 1
                 fi
             fi
             continue
@@ -825,10 +838,12 @@ zb_restore_ldap_metadata() {
                     # until after mailbox import, because Zimbra UserServlet/MailboxServlet rejects REST /service/home/
                     # imports on non-active accounts (HTTP 401 / account.ACCOUNT_INACTIVE).
                     if [[ -n "$deferred_status_file" ]]; then
-                        printf '%s\t%s\n' "$dest_email" "$val_decoded" >> "$deferred_status_file"
+                        printf '%s\t%s\n' "$dest_email" "$val_decoded" >> "$deferred_status_file" || return 1
                     fi
-                    # If account already existed on server in non-active status, temporarily ensure active for import
-                    printf 'ma %s zimbraAccountStatus active\n' "$dest_email" >> "$b_act"
+                    if [[ -n "${acct_preexisted[${dest_email,,}]:-}" && "$allow_activation" == 0 ]]; then
+                        [[ "$(zb_read_account_status "$dest_email")" == active ]] || return 1
+                    fi
+                    printf 'ma %s zimbraAccountStatus active\n' "$dest_email" >> "$b_act" || return 1
                 else
                     if [[ -n "${seen_ma_attrs[$attr]:-}" ]]; then
                         ma_args+=("+$attr" "$val_decoded")
@@ -844,7 +859,7 @@ zb_restore_ldap_metadata() {
                     while (( a_idx < ${#ma_args[@]} )); do
                         a_key="${ma_args[$a_idx]}"
                         a_val="${ma_args[$((a_idx + 1))]}"
-                        zb_zmprov_write ma "$dest_email" "$a_key" "$a_val" || true
+                        zb_zmprov_write ma "$dest_email" "$a_key" "$a_val" || metadata_failed=1
                         a_idx=$((a_idx + 2))
                     done
                 fi
@@ -855,10 +870,11 @@ zb_restore_ldap_metadata() {
         # temporarily activate for REST import and restore live status afterward.
         if (( had_status_attr == 0 )) && [[ "$only_part" != "ldap" && -n "${acct_preexisted[${dest_email,,}]:-}" ]]; then
             local live_st=""
-            live_st="$(zmprov -l ga "$dest_email" zimbraAccountStatus </dev/null 2>/dev/null | awk '/^zimbraAccountStatus:/{print $2}' | tr -d '\r' || true)"
+            live_st="$(zb_read_account_status "$dest_email")" || return 1
             if [[ -n "$live_st" && "$live_st" != "active" ]]; then
-                [[ -n "$deferred_status_file" ]] && printf '%s\t%s\n' "$dest_email" "$live_st" >> "$deferred_status_file"
-                printf 'ma %s zimbraAccountStatus active\n' "$dest_email" >> "$b_act"
+                (( allow_activation )) || { zb_err "Inactive destination. Use --allow-activation only if approved."; return 1; }
+                [[ -n "$deferred_status_file" ]] && printf '%s\t%s\n' "$dest_email" "$live_st" >> "$deferred_status_file" || return 1
+                printf 'ma %s zimbraAccountStatus active\n' "$dest_email" >> "$b_act" || return 1
             fi
         fi
 
@@ -889,13 +905,13 @@ zb_restore_ldap_metadata() {
                 if [[ "$shadow_hash" != *[[:space:]\'\"\\]* ]]; then
                     printf 'ma %s userPassword %s\n' "$dest_email" "$shadow_hash" >> "$b_pw"
                 else
-                    zb_zmprov_write ma "$dest_email" userPassword "$shadow_hash" || zb_warn "Failed to restore password hash for $dest_email"
+                    zb_zmprov_write ma "$dest_email" userPassword "$shadow_hash" || { metadata_failed=1; zb_warn "Failed to restore password hash for $dest_email"; }
                 fi
             fi
         fi
     done 3< "$acc_list_file"
-    zb_zmprov_batch "$b_act" || true
-    zb_zmprov_batch "$b_pw" || zb_warn "Warning while restoring one or more password hashes"
+    zb_zmprov_batch "$b_act" || return 1
+    zb_zmprov_batch "$b_pw" || return 1
     rm -f -- "$b_act" "$b_pw"
 
     # Skip aliases, DLs, signatures, filters, admin grants when redirecting to a different target account
@@ -931,11 +947,11 @@ zb_restore_ldap_metadata() {
             if [[ "$alias_addr" != *[[:space:]\'\"\\]* ]]; then
                 printf 'aaa %s %s\n' "$src_email" "$alias_addr" >> "$b_aaa"
             else
-                zb_zmprov_write aaa "$src_email" "$alias_addr" || true
+                zb_zmprov_write aaa "$src_email" "$alias_addr" || metadata_failed=1
             fi
         done 4< "$alias_file"
     done 3< "$acc_list_file"
-    zb_zmprov_batch "$b_aaa" || true
+    zb_zmprov_batch "$b_aaa" || metadata_failed=1
     rm -f -- "$b_aaa"
 
     local restore_dls=0
@@ -981,7 +997,7 @@ zb_restore_ldap_metadata() {
             done 3< "$snap_dir/dl/distribution_lists.txt"
             if ! zb_zmprov_batch "$b_cdl"; then
                 zb_warn "Warning creating one or more distribution lists"
-                ZB_EXIST_DLS_READY=0
+                return 1
             elif [[ -s "$b_cdl" && -n "${ZB_EXIST_DLS_FILE:-}" && -f "$ZB_EXIST_DLS_FILE" ]]; then
                 awk '/^cdl / { print tolower($2) }' "$b_cdl" >> "$ZB_EXIST_DLS_FILE"
             fi
@@ -1021,7 +1037,7 @@ zb_restore_ldap_metadata() {
                                 while (( d_idx < ${#mdl_args[@]} )); do
                                     d_key="${mdl_args[$d_idx]}"
                                     d_val="${mdl_args[$((d_idx + 1))]}"
-                                    zb_zmprov_write mdl "$dl" "$d_key" "$d_val" || true
+                                    zb_zmprov_write mdl "$dl" "$d_key" "$d_val" || metadata_failed=1
                                     d_idx=$((d_idx + 2))
                                 done
                             fi
@@ -1056,8 +1072,8 @@ zb_restore_ldap_metadata() {
                         done 4< "$dl_members_file"
                     fi
                 done
-                zb_zmprov_batch "$b_adla" || true
-                zb_zmprov_batch "$b_adlm" || true
+                zb_zmprov_batch "$b_adla" || metadata_failed=1
+                zb_zmprov_batch "$b_adlm" || metadata_failed=1
                 rm -f -- "$b_adla" "$b_adlm"
             fi
         fi
@@ -1085,7 +1101,7 @@ zb_restore_ldap_metadata() {
             while IFS=$'\t' read -r name_b64 sig_attr content_b64 <&4 || [[ -n "$name_b64" ]]; do
                 [[ -n "$name_b64" && -n "$content_b64" ]] || continue
                 if [[ -n "$cur_name_b64" && "$name_b64" != "$cur_name_b64" ]]; then
-                    zb_apply_restored_signature "$src_email" "$cur_name_b64" "$cur_html_b64" "$cur_text_b64"
+                    zb_apply_restored_signature "$src_email" "$cur_name_b64" "$cur_html_b64" "$cur_text_b64" || metadata_failed=1
                     cur_html_b64=""
                     cur_text_b64=""
                 fi
@@ -1096,13 +1112,13 @@ zb_restore_ldap_metadata() {
                 esac
             done 4< "$sig_file"
             if [[ -n "$cur_name_b64" ]]; then
-                zb_apply_restored_signature "$src_email" "$cur_name_b64" "$cur_html_b64" "$cur_text_b64"
+                zb_apply_restored_signature "$src_email" "$cur_name_b64" "$cur_html_b64" "$cur_text_b64" || metadata_failed=1
             fi
         elif [[ -s "$snap_dir/signature/${src_email}.sig" ]]; then
             # Legacy signature fallback
             local legacy_sig
             legacy_sig="$(cat "$snap_dir/signature/${src_email}.sig")"
-            [[ -n "$legacy_sig" ]] && zb_zmprov_write csig "$src_email" "Restored" zimbraPrefMailSignatureHTML "$legacy_sig" || true
+            [[ -n "$legacy_sig" ]] && zb_zmprov_write csig "$src_email" "Restored" zimbraPrefMailSignatureHTML "$legacy_sig" || metadata_failed=1
         fi
     done 3< "$acc_list_file"
 
@@ -1122,7 +1138,7 @@ zb_restore_ldap_metadata() {
         local sieve_in sieve_out=""
         sieve_in="$(zb_find_sieve_in_file "$snap_dir" "$src_email" "$legacy_ext_dir")"
         if [[ -n "$sieve_in" && -s "$sieve_in" ]]; then
-            zb_zmprov_write ma "$src_email" zimbraMailSieveScript "$(cat "$sieve_in")" || true
+            zb_zmprov_write ma "$src_email" zimbraMailSieveScript "$(cat "$sieve_in")" || metadata_failed=1
         fi
         if [[ -s "$snap_dir/filters/${src_email}.out.sieve" ]]; then
             sieve_out="$snap_dir/filters/${src_email}.out.sieve"
@@ -1130,7 +1146,7 @@ zb_restore_ldap_metadata() {
             sieve_out="$legacy_ext_dir/filters/${src_email}.out.sieve"
         fi
         if [[ -n "$sieve_out" ]]; then
-            zb_zmprov_write ma "$src_email" zimbraMailOutgoingSieveScript "$(cat "$sieve_out")" || true
+            zb_zmprov_write ma "$src_email" zimbraMailOutgoingSieveScript "$(cat "$sieve_out")" || metadata_failed=1
         fi
     done 3< "$acc_list_file"
 
@@ -1148,7 +1164,7 @@ zb_restore_ldap_metadata() {
                 restored_any_adm=1
             fi
         done 3< "$snap_dir/admins/admins.txt"
-        zb_zmprov_batch "$b_adm" || true
+        zb_zmprov_batch "$b_adm" || metadata_failed=1
         rm -f -- "$b_adm"
         if (( restored_any_adm == 0 )) && [[ "$scope_kind" != "all" ]]; then
             zb_log "[LDAP 7/7] No admin accounts in selected restore scope."
@@ -1166,10 +1182,132 @@ zb_restore_ldap_metadata() {
     rm -f -- "$req_doms"
     rm -rf -- "$legacy_ext_dir"
     ZB_RESTORE_LEGACY_TMP=""
-    return 0
+    (( metadata_failed == 0 ))
 }
 
-# Main restore execution (runs inside isolated subshell for lock & log safety)
+# Bind confirmation to the exact selected chain and account inventory.
+zb_restore_fingerprint() (
+    set -o pipefail
+    local d
+    {
+        sha256sum "$1" || exit 1
+        shift
+        for d in "$@"; do
+            printf '%s\n' "$d"
+            sha256sum "$d/accounts/active_accounts.txt" || exit 1
+            if [[ -f "$d/manifest" ]]; then sha256sum "$d/manifest" || exit 1; fi
+        done
+    } | sha256sum
+)
+
+# A delta after a failed export is usable only after an explicit full re-export.
+zb_preflight_mailboxes() {
+    local selected="$1" target="$2" d u i=0 f
+    shift 2
+    local -A bad=() full=() present=() groups=()
+    if [[ -s "$target/dl/distribution_lists.txt" ]]; then
+        while IFS= read -r u; do [[ -z "$u" ]] || groups["$u"]=1; done < "$target/dl/distribution_lists.txt"
+    fi
+    for d in "$@"; do
+        i=$((i + 1))
+        bad=(); full=(); present=()
+        if [[ -s "$d/accounts/failed_accounts.txt" ]]; then
+            while IFS= read -r u; do [[ -z "$u" ]] || bad["$u"]=1; done < "$d/accounts/failed_accounts.txt"
+        fi
+        if [[ -s "$d/accounts/full_accounts.txt" ]]; then
+            while IFS= read -r u; do [[ -z "$u" ]] || full["$u"]=1; done < "$d/accounts/full_accounts.txt"
+        fi
+        while IFS= read -r u || [[ -n "$u" ]]; do
+            u="${u%$'\r'}"
+            [[ -z "$u" ]] || present["$u"]=1
+        done < "$d/accounts/active_accounts.txt" || return 1
+        while IFS= read -r u; do
+            zb_valid_email "$u" || return 1
+            [[ -z "${groups[$u]:-}" ]] || continue
+            f="$d/mailboxes/$u"
+            if [[ -n "${bad[$u]:-}" || -z "${present[$u]:-}" ]]; then
+                first_full["$u"]=0
+            elif [[ -f "$f.tgz" && ! -e "$f.empty" ]]; then
+                tar -tzf "$f.tgz" >/dev/null 2>&1 || { zb_err "Unreadable archive: $f.tgz"; return 1; }
+                if [[ "$i" == 1 || -n "${full[$u]:-}" ]]; then first_full["$u"]="$i"; fi
+            elif [[ "$i" == 1 || ! -f "$f.empty" || -e "$f.tgz" || -n "${full[$u]:-}" ]]; then
+                zb_err "Missing or conflicting mailbox data for $u at step $i"
+                return 1
+            fi
+        done < "$selected"
+    done
+    while IFS= read -r u; do
+        [[ -n "${groups[$u]:-}" || "${first_full[$u]:-0}" != 0 ]] || {
+            zb_err "No complete mailbox recovery path for $u. Select a verified full export."
+            return 1
+        }
+    done < "$selected"
+}
+
+# Fetch existing destination states in one read-only batch before any LDAP write.
+zb_check_destination_states() {
+    local selected="$1" snap="$2" redirect="$3" part="$4" allow="$5" create="$6"
+    local u dest commands="$ZB_RUN_DIR/status.in" result="$ZB_RUN_DIR/status.out"
+    : > "$ZB_RUN_DIR/status.inactive" || return 1
+    : > "$commands" || return 1
+    while IFS= read -r u; do
+        if [[ -s "$snap/dl/distribution_lists.txt" ]] && grep -Fixq -- "$u" "$snap/dl/distribution_lists.txt"; then
+            [[ "$part" != mailbox ]] || { zb_err "Distribution list has no mailbox: $u"; return 1; }
+            continue
+        fi
+        dest="${redirect:-$u}"
+        if zb_account_exists "$dest"; then
+            printf 'ga %s zimbraAccountStatus\n' "$dest" >> "$commands" || return 1
+        elif [[ "$part" == mailbox && "$create" != 1 ]]; then
+            zb_err "Destination missing: $dest. Creation requires --create-missing."
+            return 1
+        fi
+    done < "$selected"
+    [[ -s "$commands" ]] || return 0
+    zmprov -l -f "$commands" </dev/null > "$result" || return 1
+    awk -v allow="$allow" '
+        NR==FNR { need[tolower($2)]=1; next }
+        { sub(/\r$/, ""); sub(/^(prov>[ \t]*)+/, "") }
+        /^# name / { user=tolower($3) }
+        /^zimbraAccountStatus:/ && (user in need) {
+            if ($2 == "active") delete need[user]
+            else if (allow && $2 != "") { print user; delete need[user] }
+        }
+        END { for (user in need) exit 1 }
+    ' "$commands" "$result" > "$ZB_RUN_DIR/status.inactive" || {
+        zb_err "Inactive or unknown destination status. Check LDAP before using --allow-activation."
+        return 1
+    }
+}
+
+zb_read_account_status() {
+    local result
+    result="$(zmprov -l ga "$1" zimbraAccountStatus </dev/null 2>/dev/null)" || return 1
+    awk '/^zimbraAccountStatus:/ { sub(/\r$/, "", $2); print $2; ok=1; exit } END { if (!ok) exit 1 }' <<< "$result"
+}
+
+# Keep the journal outside the disposable run directory until read-back succeeds.
+zb_finish_status_changes() {
+    local journal="$1" user expected current failed=0
+    [[ -f "$journal" ]] || return 1
+    while IFS=$'\t' read -r user expected; do
+        [[ -n "$user" && -n "$expected" ]] || continue
+        current="$(zb_read_account_status "$user")" || { failed=1; continue; }
+        [[ "$current" == "$expected" ]] && continue
+        if [[ "$current" != active ]] || ! zb_zmprov_write ma "$user" zimbraAccountStatus "$expected"; then
+            failed=1
+            continue
+        fi
+        [[ "$(zb_read_account_status "$user")" == "$expected" ]] || failed=1
+    done < "$journal"
+    if (( failed )); then
+        zb_err "Account status not confirmed. Review journal: $journal"
+        return 1
+    fi
+    if [[ -s "$journal" && "$ZB_ZMPROV_USE_LDAP" == 1 ]]; then zb_flush_zimbra_cache_soap || return 1; fi
+    rm -f -- "$journal"
+}
+
 zb_run_restore() (
     local from_selector=""
     local custom_dir=""
@@ -1181,7 +1319,8 @@ zb_run_restore() (
     local mode="skip"           # skip | modify | subfolder | reset
     local subfolder_name=""
     local dry_run=0
-    local assume_yes=0
+    local assume_yes=0 allow_activation=0 create_missing=0
+    local -A first_full=()
 
     while (( $# > 0 )); do
         case "$1" in
@@ -1195,6 +1334,8 @@ zb_run_restore() (
             --only) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires an argument."; return 1; }; only_part="$2"; shift 2 ;;
             --mode) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires an argument."; return 1; }; mode="$2"; shift 2 ;;
             --subfolder-name) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires an argument."; return 1; }; subfolder_name="$2"; shift 2 ;;
+            --allow-activation) allow_activation=1; shift ;;
+            --create-missing) create_missing=1; shift ;;
             --dry-run) dry_run=1; shift ;;
             --yes|-y) assume_yes=1; shift ;;
             *) zb_err "Unknown restore option: $1"; return 1 ;;
@@ -1212,7 +1353,7 @@ zb_run_restore() (
         return 1
     }
 
-    zb_load_settings || true
+    zb_load_settings || return 1
     zb_ensure_state_dirs || return 1
     zb_resolve_backup_selector "$from_selector" "$custom_dir" "$filter_job" || return 1
     local target_snap="$ZB_SELECTED_DIR"
@@ -1220,6 +1361,8 @@ zb_run_restore() (
     zb_resolve_restore_chain "$target_snap" || return 1
     local chain_len="${#ZB_RESTORE_CHAIN_DIRS[@]}"
 
+    zb_begin_run_dir || return 1
+    trap zb_cleanup_run_dir_temps EXIT
     local acc_list
     acc_list="$(mktemp "$ZB_RUN_DIR/.rest_accs.XXXXXX")" || return 1
     local failed_accs_file
@@ -1227,27 +1370,12 @@ zb_run_restore() (
     cleanup_restore() {
         local rc=$?
         trap - EXIT INT TERM HUP
-        zb_cleanup_auth_token
         zb_cleanup_restore_ldap_cache
-        if [[ -n "${ZB_RESTORE_DEFERRED_STATUS_FILE:-}" && -s "$ZB_RESTORE_DEFERRED_STATUS_FILE" ]]; then
-            local def_acc def_st b_def_clean=""
-            b_def_clean="$(mktemp "$ZB_RUN_DIR/.b_defc.XXXXXX" 2>/dev/null || printf '')"
-            while IFS=$'\t' read -r def_acc def_st; do
-                [[ -n "$def_acc" && -n "$def_st" ]] || continue
-                if [[ -n "$b_def_clean" && "$def_st" != *[[:space:]]* ]]; then
-                    printf 'ma %s zimbraAccountStatus %s\n' "$def_acc" "$def_st" >> "$b_def_clean"
-                else
-                    zb_zmprov_write ma "$def_acc" zimbraAccountStatus "$def_st" || true
-                fi
-            done < "$ZB_RESTORE_DEFERRED_STATUS_FILE"
-            if [[ -n "$b_def_clean" ]]; then
-                zb_zmprov_batch "$b_def_clean" || true
-                rm -f -- "$b_def_clean"
-            fi
-            (( ZB_ZMPROV_USE_LDAP == 1 )) && zb_flush_zimbra_cache_soap || true
+        if [[ -n "${ZB_RESTORE_DEFERRED_STATUS_FILE:-}" ]]; then
+            zb_finish_status_changes "$ZB_RESTORE_DEFERRED_STATUS_FILE" || zb_warn "Review pending account status changes"
         fi
-        [[ -n "${ZB_RESTORE_DEFERRED_STATUS_FILE:-}" ]] && rm -f -- "$ZB_RESTORE_DEFERRED_STATUS_FILE"
         ZB_RESTORE_DEFERRED_STATUS_FILE=""
+        zb_cleanup_auth_token
         [[ -n "${ZB_RESTORE_LEGACY_TMP:-}" && -d "$ZB_RESTORE_LEGACY_TMP" ]] && rm -rf -- "$ZB_RESTORE_LEGACY_TMP"
         rm -f -- "$acc_list" "${failed_accs_file:-}" "$ZB_RUN_DIR"/.cf_${BASHPID:-$$}_* 2>/dev/null || true
         zb_cleanup_run_dir_temps
@@ -1296,6 +1424,8 @@ zb_run_restore() (
     fi
 
     zb_msg "============================================================"
+    local confirmed
+    confirmed="$(zb_restore_fingerprint "$acc_list" "${ZB_RESTORE_CHAIN_DIRS[@]}")" || return 1
     zb_msg "ZIMBRA RESTORE EXECUTION PLAN"
     zb_msg "============================================================"
     zb_msg "  Selected Snapshot  : $target_snap"
@@ -1308,6 +1438,7 @@ zb_run_restore() (
     zb_msg "  Scope              : $scope_kind ${scope_arg:+($scope_arg)} -> $acc_count account(s)"
     [[ -n "$target_user" ]] && zb_msg "  Redirect To User   : $target_user"
     zb_msg "  Components         : $only_part"
+    zb_msg "  Temporary activation allowed: $allow_activation | Mailbox-only creation allowed: $create_missing"
     zb_msg "  Conflict Mode      : $mode ${subfolder_name:+(folder: /$subfolder_name)}"
     zb_msg "  Dry-Run Mode       : $( (( dry_run == 1 )) && printf 'YES (preview only, no changes)' || printf 'NO (live restore)')"
     zb_msg "------------------------------------------------------------"
@@ -1316,32 +1447,33 @@ zb_run_restore() (
     (( acc_count > 30 )) && zb_msg "    ... and $((acc_count - 30)) more account(s)."
     zb_msg "============================================================"
 
-    if (( dry_run == 1 )); then
-        zb_info "Dry-run completed: no changes were made on the Zimbra server."
-        return 0
-    fi
+    if (( dry_run == 0 )); then
+        zb_require_zimbra_cli || return 1
 
-    zb_require_zimbra_cli || return 1
-
-    if (( assume_yes == 0 )); then
-        if [[ -t 0 ]]; then
-            local confirm=""
-            if [[ "$mode" == "reset" ]]; then
-                read -r -p "WARNING: Mode 'reset' WIPES current mailbox data before importing! Type 'RESET' to confirm: " confirm || confirm=""
-                [[ "$confirm" == "RESET" ]] || { zb_info "Restore canceled."; return 0; }
+        if (( assume_yes == 0 )); then
+            if [[ -t 0 ]]; then
+                local confirm=""
+                if [[ "$mode" == "reset" ]]; then
+                    read -r -p "WARNING: Mode 'reset' WIPES current mailbox data before importing! Type 'RESET' to confirm: " confirm || confirm=""
+                    [[ "$confirm" == "RESET" ]] || { zb_info "Restore canceled."; return 0; }
+                else
+                    read -r -p "Proceed with restore now? [y/N]: " confirm || confirm=""
+                    [[ "$confirm" =~ ^[Yy]$ ]] || { zb_info "Restore canceled."; return 0; }
+                fi
             else
-                read -r -p "Proceed with restore now? [y/N]: " confirm || confirm=""
-                [[ "$confirm" =~ ^[Yy]$ ]] || { zb_info "Restore canceled."; return 0; }
+                zb_err "Refusing to execute live restore in non-interactive shell without '--yes'."
+                return 1
             fi
-        else
-            zb_err "Refusing to execute live restore in non-interactive shell without '--yes'."
-            return 1
         fi
-    fi
 
-    zb_acquire_lock || return 1
-    zb_start_run_log "restore"
-    zb_lower_process_priority
+        zb_acquire_lock || return 1
+        zb_start_run_log "restore"
+        zb_lower_process_priority
+        zb_resolve_restore_chain "$target_snap" || return 1
+        local rechecked
+        rechecked="$(zb_restore_fingerprint "$acc_list" "${ZB_RESTORE_CHAIN_DIRS[@]}")" || return 1
+        [[ "$confirmed" == "$rechecked" ]] || { zb_err "Snapshot changed after confirmation. Review and retry."; return 1; }
+    fi
 
     local start_ts step_dir
     start_ts="$(date +%s)"
@@ -1356,6 +1488,7 @@ zb_run_restore() (
         if [[ -f "$step_dir/manifest" ]]; then
             if ! zb_verify_snapshot_dir "$step_dir" "0" "$acc_list" "$skip_mb_verify"; then
                 local elapsed=$(( $(date +%s) - start_ts ))
+                (( dry_run == 0 )) || return 1
                 zb_notify "error" "Restore FAILED - Integrity verification error" "Type       : Restore Integrity Check
 Status     : FAILED (Verification error on ${step_dir##*/})
 Snapshot   : ${target_snap}
@@ -1367,13 +1500,29 @@ Log        : ${ZB_CURRENT_LOG}"
         fi
     done
 
-    zb_init_restore_ldap_cache || true
+    if [[ "$only_part" != ldap ]]; then
+        zb_preflight_mailboxes "$acc_list" "$target_snap" "${ZB_RESTORE_CHAIN_DIRS[@]}" || return 1
+    fi
+    if (( dry_run )); then
+        zb_info "Dry-run completed: no changes were made to Zimbra. Local files checked, live accounts not queried."
+        return 0
+    fi
+
+    zb_init_restore_ldap_cache || return 1
+    (( ZB_EXIST_ACCS_READY && ZB_EXIST_DOMS_READY && ZB_EXIST_DLS_READY )) || {
+        zb_err "Cannot confirm destination directory inventory. No changes made."
+        return 1
+    }
+    if [[ "$only_part" != ldap ]]; then
+        zb_check_destination_states "$acc_list" "$target_snap" "$target_user" "$only_part" \
+            "$allow_activation" "$create_missing" || return 1
+    fi
     export ZB_SERVER_HOST="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || printf 'localhost')"
     zb_resolve_rest_endpoint
     export ZB_ADMIN_PORT="$(zb_detect_admin_port)"
 
-    local deferred_status_file="$ZB_RUN_DIR/.deferred_status.$$.txt"
-    : > "$deferred_status_file"
+    local deferred_status_file
+    deferred_status_file="$(mktemp "$ZB_STATE_DIR/status-recovery.XXXXXXXX")" || return 1
     ZB_RESTORE_DEFERRED_STATUS_FILE="$deferred_status_file"
 
     # Restore LDAP metadata from the target point-in-time snapshot (latest state in chain)
@@ -1393,58 +1542,20 @@ Log        : ${ZB_CURRENT_LOG}"
     local fail_mbox=0
     local total_restored_bytes=0
     if [[ "$only_part" == "all" || "$only_part" == "mailbox" ]]; then
-        # If only restoring mailbox (skipping LDAP), check destination account status once upfront.
-        # Uses 1 batch `zmprov -l -f` JVM when restoring multiple accounts instead of N JVMs.
-        if [[ "$only_part" == "mailbox" ]]; then
-            local chk_u cur_st d_acc activated_any=0
-            if (( acc_count <= 1 )); then
-                while IFS= read -r chk_u <&3 || [[ -n "$chk_u" ]]; do
-                    [[ -n "$chk_u" ]] || continue
-                    d_acc="${target_user:-$chk_u}"
-                    cur_st="$(zmprov -l ga "$d_acc" zimbraAccountStatus </dev/null 2>/dev/null | awk '/^zimbraAccountStatus:/{print $2}' | tr -d '\r' || true)"
-                    if [[ "$cur_st" != "active" && -n "$cur_st" ]]; then
-                        zb_zmprov_write ma "$d_acc" zimbraAccountStatus active || true
-                        printf '%s\t%s\n' "$d_acc" "$cur_st" >> "$deferred_status_file"
-                        activated_any=1
-                    fi
-                done 3< "$acc_list"
-            else
-                local st_bin st_bout st_act_batch
-                st_bin="$(mktemp "$ZB_RUN_DIR/.st_bin.XXXXXX")"
-                st_bout="$(mktemp "$ZB_RUN_DIR/.st_bout.XXXXXX")"
-                st_act_batch="$(mktemp "$ZB_RUN_DIR/.st_act.XXXXXX")"
-                awk 'NF { print "ga " $1 " zimbraAccountStatus" }' "$acc_list" > "$st_bin"
-                zmprov -l -f "$st_bin" </dev/null > "$st_bout" 2>/dev/null || true
-                if [[ -s "$st_bout" ]]; then
-                    awk -v def_out="$deferred_status_file" -v act_out="$st_act_batch" '
-                        {
-                            line = $0
-                            sub(/\r$/, "", line)
-                            sub(/^(prov>[ \t]*)+/, "", line)
-                            if (line ~ /^# name /) {
-                                split(line, p, /[ \t]+/)
-                                cur = p[3]
-                                next
-                            }
-                            if (cur != "" && line ~ /^zimbraAccountStatus:/) {
-                                split(line, p, /[ \t]+/)
-                                st = p[2]
-                                if (st != "" && st != "active") {
-                                    print cur "\t" st >> def_out
-                                    print "ma " cur " zimbraAccountStatus active" >> act_out
-                                }
-                                cur = ""
-                            }
-                        }
-                    ' "$st_bout"
-                    if [[ -s "$st_act_batch" ]]; then
-                        zb_zmprov_batch "$st_act_batch" || true
-                        activated_any=1
-                    fi
+        if [[ "$only_part" == mailbox ]]; then
+            # The batch already checked all existing accounts. Refresh only those
+            # requiring a temporary write, avoiding a Java process per active user.
+            local d_acc cur_st
+            while IFS= read -r d_acc <&3; do
+                cur_st="$(zb_read_account_status "$d_acc")" || return 1
+                if [[ "$cur_st" != active ]]; then
+                    (( allow_activation )) || { zb_err "Inactive account $d_acc. Temporary activation requires --allow-activation."; return 1; }
+                    printf '%s\t%s\n' "$d_acc" "$cur_st" >> "$deferred_status_file" || return 1
+                    zb_zmprov_write ma "$d_acc" zimbraAccountStatus active || return 1
+                    (( ZB_ZMPROV_USE_LDAP == 0 )) || zb_flush_zimbra_cache_soap || return 1
+                    [[ "$(zb_read_account_status "$d_acc")" == active ]] || return 1
                 fi
-                rm -f -- "$st_bin" "$st_bout" "$st_act_batch"
-            fi
-            (( activated_any == 1 && ZB_ZMPROV_USE_LDAP == 1 )) && zb_flush_zimbra_cache_soap || true
+            done 3< "$ZB_RUN_DIR/status.inactive"
         fi
 
         local step_num=0
@@ -1468,6 +1579,7 @@ Log        : ${ZB_CURRENT_LOG}"
                     zb_log "  ($u_idx/$acc_count) $src_u -> skipping delta step ${step_num} due to earlier base step failure."
                     continue
                 fi
+                (( step_num >= ${first_full[$src_u]:-1} )) || continue
                 local tgz="$step_dir/mailboxes/${src_u}.tgz"
 
                 if [[ -f "$step_dir/mailboxes/${src_u}.empty" ]]; then
@@ -1475,8 +1587,8 @@ Log        : ${ZB_CURRENT_LOG}"
                     continue
                 fi
                 if [[ ! -f "$tgz" ]]; then
-                    zb_log "  ($u_idx/$acc_count) $src_u -> no archive in step ${step_num}, skipping."
-                    continue
+                    zb_err "Mailbox archive disappeared: $tgz"
+                    return 1
                 fi
 
                 step_mode="$mode"
@@ -1494,6 +1606,7 @@ Log        : ${ZB_CURRENT_LOG}"
                 fi
 
                 if ! zb_account_exists "$dest_u"; then
+                    [[ "$only_part" != mailbox || "$create_missing" == 1 ]] || return 1
                     local dest_dom="${dest_u#*@}"
                     if [[ -n "$dest_dom" && "$dest_dom" != "$dest_u" ]] && ! zb_domain_exists "$dest_dom"; then
                         zb_log "  + Destination domain '$dest_dom' missing; creating automatically..."
@@ -1505,6 +1618,8 @@ Log        : ${ZB_CURRENT_LOG}"
                     if zb_zmprov_write ca "$dest_u" "Tmp$(date +%s)$$Aa1!"; then
                         [[ -n "${ZB_EXIST_ACCS_FILE:-}" && -f "$ZB_EXIST_ACCS_FILE" ]] && printf '%s\n' "${dest_u,,}" >> "$ZB_EXIST_ACCS_FILE"
                         (( ZB_ZMPROV_USE_LDAP == 1 )) && zb_flush_zimbra_cache_soap || true
+                    else
+                        return 1
                     fi
                 fi
 
@@ -1522,26 +1637,11 @@ Log        : ${ZB_CURRENT_LOG}"
         done
     fi
 
-    # Apply final deferred account statuses (e.g. accounts backed up as closed/locked/maintenance)
-    if [[ -s "$deferred_status_file" ]]; then
-        zb_log "Restoring final deferred account statuses..."
-        local fs_email fs_val b_def=""
-        b_def="$(mktemp "$ZB_RUN_DIR/.b_def.XXXXXX")"
-        while IFS=$'\t' read -r fs_email fs_val <&3; do
-            [[ -n "$fs_email" && -n "$fs_val" ]] || continue
-            zb_log "  + Setting account status: $fs_email -> $fs_val"
-            if [[ "$fs_val" != *[[:space:]]* ]]; then
-                printf 'ma %s zimbraAccountStatus %s\n' "$fs_email" "$fs_val" >> "$b_def"
-            else
-                zb_zmprov_write ma "$fs_email" zimbraAccountStatus "$fs_val" || true
-            fi
-        done 3< "$deferred_status_file"
-        zb_zmprov_batch "$b_def" || true
-        rm -f -- "$b_def"
-        (( ZB_ZMPROV_USE_LDAP == 1 )) && zb_flush_zimbra_cache_soap || true
-    fi
-    rm -f -- "$deferred_status_file"
     ZB_RESTORE_DEFERRED_STATUS_FILE=""
+    if ! zb_finish_status_changes "$deferred_status_file"; then
+        zb_notify error "Restore incomplete: account status" "Review journal $deferred_status_file"
+        return 1
+    fi
 
     local elapsed=$(( $(date +%s) - start_ts ))
     local human_sz
@@ -1722,6 +1822,8 @@ zb_cli_backup() {
                 zb_info "Verifying SHA-256 checksums: $s ..."
                 zb_verify_snapshot_dir "$s" "0" || return 1
             done
+            local -A first_full=()
+            zb_preflight_mailboxes "$ZB_SELECTED_DIR/accounts/active_accounts.txt" "$ZB_SELECTED_DIR" "${ZB_RESTORE_CHAIN_DIRS[@]}" || return 1
             zb_info "Verification PASSED (${#ZB_RESTORE_CHAIN_DIRS[@]} step(s) verified)."
             ;;
         user|users)
@@ -1742,13 +1844,15 @@ zb_cli_backup() {
             zb_run_adhoc_users "$emails" "$custom_dir" "$req_mount"
             ;;
         clean-pending)
+            local preview=0
             while (( $# > 0 )); do
                 case "$1" in
                     --dir) [[ $# -ge 2 ]] || { zb_err "Option '$1' requires an argument."; return 1; }; custom_dir="$(zb_normalize_dir_input "$2")"; shift 2 ;;
+                    --dry-run) preview=1; shift ;;
                     *) zb_err "Unknown option: $1"; return 1 ;;
                 esac
             done
-            zb_clean_pending_dirs "$custom_dir"
+            zb_clean_pending_dirs "$custom_dir" "$preview"
             ;;
         *)
             zb_err "Unknown backup subcommand: $sub"
@@ -2046,6 +2150,11 @@ _zb_ftp_fetch_manifest_at() {
     local mf_url="${ZB_FTP_MF_URLS[$idx]:-}"
     [[ -n "$mf_url" ]] || return 1
     "${ZB_FTP_CURL_BIN:-curl}" "${ZB_FTP_CURL_ARGS[@]}" --max-time 15 -o "$tmp_mf" "$mf_url" >/dev/null 2>&1 || return 1
+    if [[ "${ZB_FTP_NAMES[$idx]}" =~ -zb-([a-f0-9]{64})\.tar$ ]]; then
+        local expected="${BASH_REMATCH[1]}" actual
+        actual="$(sha256sum "$tmp_mf")" || return 1
+        [[ "${actual:0:64}" == "$expected" ]] || return 1
+    fi
     [[ -s "$tmp_mf" ]] && zb_read_manifest_meta "$tmp_mf" || return 1
 
     ZB_FTP_JOBS[$idx]="${MF_JOB_ID:-${ZB_FTP_JOBS[$idx]}}"
@@ -2228,6 +2337,7 @@ _zb_ftp_discover_backups_impl() {
                     if [[ -n "${dir_mf_set["${dir_tag}|${stem}.manifest"]:-}" ]]; then
                         mf_u="${d_url}${stem}.manifest"
                     fi
+                    if [[ "$stem" =~ -zb-[a-f0-9]{64}$ && -z "$mf_u" ]]; then continue; fi
                     raw_urls+=("$full_u")
                     raw_dirs+=("$d_url")
                     raw_names+=("$entry")
@@ -2513,6 +2623,9 @@ _zb_ftp_resolve_remote_chain_impl() {
             target_rtype="${ZB_FTP_RAW_TYPES[$sel_idx]}"
             target_seq="${ZB_FTP_SEQS[$sel_idx]:-0}"
             target_chain="${ZB_FTP_CHAINS[$sel_idx]:-standalone}"
+        elif [[ "$target_name" =~ -zb-[a-f0-9]{64}\.tar$ ]]; then
+            zb_err "Cannot verify published manifest for $target_name."
+            return 1
         fi
     fi
 
@@ -3015,6 +3128,14 @@ _zb_ftp_download_restore_stage_impl() {
             return 1
         fi
 
+        if [[ "$aname" =~ -zb-([a-f0-9]{64})\.tar$ ]]; then
+            local required_hash="${BASH_REMATCH[1]}" downloaded_hash
+            downloaded_hash="$(sha256sum "$step_dest/manifest")" || return 1
+            [[ "${downloaded_hash:0:64}" == "$required_hash" ]] || {
+                zb_err "Remote manifest does not match published snapshot: $aname"
+                return 1
+            }
+        fi
         last_step_dir="$step_rel"
         i=$((i + 1))
     done

@@ -590,7 +590,7 @@ JOB DETAILS: $JOB_ID
   Backup Scope       : $SCOPE_MODE ${SCOPE_VALUES:+($SCOPE_VALUES)}
   Schedule           : $(zb_job_schedule_human)
   Full Chain Cycle   : $FULL_CYCLE_MODE (value: $FULL_CYCLE_VALUE)
-  Retention Policy   : $keep_desc (prune timing: $PRUNE_TIMING)
+  Retention Policy   : $keep_desc (pruning after verification, configured: $PRUNE_TIMING)
   Parallel Workers   : $PARALLEL_JOBS
   Remote FTP Upload  : $ftp_desc
   Created At (UTC)   : $CREATED_AT

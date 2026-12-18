@@ -1,8 +1,17 @@
-# TÀI LIỆU HƯỚNG DẪN SỬ DỤNG CHI TIẾT `zimbra-backup` (v0.3.37)
+# TÀI LIỆU HƯỚNG DẪN SỬ DỤNG CHI TIẾT `zimbra-backup` (v0.3.38)
 
-Tài liệu này hướng dẫn **toàn diện từng bước, từng màn hình Menu TUI và từng câu lệnh CLI kèm ví dụ thực tế** cho bộ công cụ sao lưu & khôi phục hợp nhất **`zimbra-backup` v0.3.37** trên máy chủ **Zimbra Collaboration Open Source Edition (8.8.15, 9, 10)** chạy **CentOS / RHEL / AlmaLinux / Rocky Linux 7, 8, 9** và **Ubuntu 18.04, 20.04, 22.04 LTS**.
+Tài liệu này hướng dẫn **toàn diện từng bước, từng màn hình Menu TUI và từng câu lệnh CLI kèm ví dụ thực tế** cho bộ công cụ sao lưu & khôi phục hợp nhất **`zimbra-backup` v0.3.38** trên máy chủ **Zimbra Collaboration Open Source Edition (8.8.15, 9, 10)** chạy **CentOS / RHEL / AlmaLinux / Rocky Linux 7, 8, 9** và **Ubuntu 18.04, 20.04, 22.04 LTS**.
 
 ---
+
+### Lưu ý cho mã nguồn chưa phát hành
+
+Xem [kế hoạch kiểm tra và kết quả sửa](./KE_HOACH_KIEM_TRA_ZIMBRA.md) trước khi nâng cấp. Các gói đã phát hành trước đó chưa bao gồm các thay đổi dưới đây.
+
+- Công cụ dọn bản cũ sau khi xác minh bản mới, kể cả khi cấu hình `PRUNE_TIMING=before`. Bản `PARTIAL` không kích hoạt dọn hoặc tải lên. Dự trù thêm dung lượng cho bản cũ, bản mới và dữ liệu gộp.
+- `restore --dry-run` kiểm tra tệp đã chọn và không ghi vào Zimbra. Với `--only mailbox`, chỉ thêm `--create-missing` khi chấp nhận tạo tài khoản và tên miền còn thiếu. Nhập thư vào tài khoản đang ngừng hoạt động cần `--allow-activation`. Cờ `--yes` không cấp hai quyền này.
+- FTP/SFTP dùng thư mục riêng theo máy và tác vụ. Giữ nguyên kho cũ và kiểm tra đủ chuỗi ở đích mới. Nếu thiếu bản nền, dự kiến một lần Full trong khung giờ đã đánh giá tải.
+- Nếu thấy `status-recovery.*` hoặc `.ffi-recovery-*`, giữ nguyên dữ liệu và kiểm tra nhật ký trước khi thử lại. Xem trước bằng `backup clean-pending --dry-run`.
 
 ## MỤC LỤC
 
@@ -279,7 +288,7 @@ Hệ thống tự khởi tạo cấu hình chuẩn trong nền (thư mục mặc
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.37) - mail.hdll.vn
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.38) - mail.hdll.vn
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -307,7 +316,7 @@ Bấm phím **`1`** từ Main Menu để quản lý danh sách các tác vụ sa
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.37) - mail.hdll.vn
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.38) - mail.hdll.vn
   >> BACKUP JOBS & CRONTAB SCHEDULE
 ============================================================
 ID               MODE         SCHEDULE             KEEP   PAR   EN   TARGET DIRECTORY
@@ -422,7 +431,7 @@ Bấm phím **`7`**:
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.37) - mail.hdll.vn
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.38) - mail.hdll.vn
   >> GLOBAL SETTINGS & ALERTS
 ============================================================
   1) Default job backup dir   : /home/backup

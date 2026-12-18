@@ -1,4 +1,4 @@
-# Zimbra Backup & Restore (`zimbra-backup` v0.3.37)
+# Zimbra Backup & Restore (`zimbra-backup` v0.3.38)
 
 [![Release](https://img.shields.io/github/v/release/0xAndyNew/Backup-Zimbra?color=brightgreen&label=Release)](https://github.com/0xAndyNew/Backup-Zimbra/releases)
 [![CI](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml)
@@ -8,9 +8,18 @@
 [![Packages](https://img.shields.io/badge/Packages-RPM_%7C_DEB-success.svg)]()
 [![Bash](https://img.shields.io/badge/Bash-4.2%2B-lightgrey.svg)]()
 [![Encoding](https://img.shields.io/badge/Encoding-100%25_Pure_7--bit_ASCII-brightgreen.svg)]()
-[![Tests](https://img.shields.io/badge/Tests-467%2F467_Passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-457%2F457_Passing-brightgreen.svg)](./KE_HOACH_KIEM_TRA_ZIMBRA.md)
 
 > 🌐 **[English Documentation](README_EN.md)** | **[Tài liệu Tiếng Việt](README.md)** | **[Hướng dẫn sử dụng chi tiết (VI)](HUONG_DAN_SU_DUNG.md)**
+
+### Unreleased source changes
+
+Review the [audit and recovery plan in Vietnamese](./KE_HOACH_KIEM_TRA_ZIMBRA.md) before upgrading. Previously published packages do not include these changes.
+
+- Retention runs after verification even with `PRUNE_TIMING=before`. A partial backup skips pruning and upload. Allow space for the previous generation and merge workspace.
+- `restore --dry-run` checks the selected files locally. Mailbox-only restores require `--create-missing` to create a missing account or domain. Importing into an inactive account requires `--allow-activation`. Passing `--yes` grants neither permission.
+- FTP/SFTP uses separate directories per host and job. Preserve the old store and check chain continuity at the new destination. A missing base can require a scheduled Full.
+- Preserve `status-recovery.*` and `.ffi-recovery-*` for review after interruptions. Preview cleanup with `backup clean-pending --dry-run`.
 
 A unified, production-grade backup & restore solution packaged as `.rpm` and `.deb` for **Zimbra Collaboration Open Source Edition (8.8.15, 9, 10)** on **Ubuntu 18.04, 20.04, 22.04 LTS** and **CentOS / RHEL / AlmaLinux / Rocky Linux 7, 8, 9**. Features a lightweight **100% pure 7-bit ASCII interactive TUI menu (zero font glitches on any SSH or VM console)**, comprehensive **CLI automation**, and an enterprise-grade safety confirmation mechanism (`--yes`).
 
@@ -35,7 +44,7 @@ curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/dow
 ### 3. Launch console, run safety diagnostics & check for updates:
 ```bash
 zimbra-backup                # Open TUI Menu (Option 9 updates, Option 10 health doctor)
-zimbra-backup doctor         # Run 100% read-only system & safety diagnostics
+zimbra-backup doctor         # Query services and run checks using local temporary files
 zimbra-backup update --check # Check whether a newer GitHub Release is available
 sudo zimbra-backup update    # Check & prompt [y/N] before upgrading zimbra-backup only
 ```
@@ -65,7 +74,7 @@ sudo dpkg -P zimbra-backup
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.37) - mail.domain.com
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.38) - mail.domain.com
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -89,7 +98,7 @@ Select [0-10]:
 
 ## 📊 Feature Comparison Matrix
 
-| Core Feature | Generic Shell Scripts | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.37 |
+| Core Feature | Generic Shell Scripts | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.38 |
 |---|:---:|:---:|:---:|
 | **License Cost** | Free | High Annual Subscription | **100% Free & Open Source (MIT)** |
 | **Native Packages** | ❌ None (scattered files) | Included | **✅ Native RPM & DEB packages** |
@@ -125,7 +134,7 @@ Select [0-10]:
 4. **Partial-Failure Tolerance & Self-Healing Incremental Chains**:
    - If 1-2 individual mailboxes fail locally (e.g., `maintenance` mode) or are deleted mid-run (`NO_SUCH_ACCOUNT`), all healthy account backups are safely preserved, `[WARN]` alerts report the exact failed accounts, and subsequent incremental runs automatically export a `Full` archive for those accounts (as well as any newly created accounts).
 5. **Built-in Non-Intrusive Health Diagnostics (`zimbra-backup doctor`)**:
-   - Performs a 100% read-only audit across runtime priority tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` partition isolation, Zimbra crontab markers, and lock/staging hygiene.
+   - Uses local temporary files to check runtime priority tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` partition isolation, Zimbra crontab markers, and lock/staging hygiene.
 6. **Built-in Self-Update (`TUI Option 9` & `zimbra-backup update`)**:
    - Retains GitHub Releases version check & verified self-update (`[y/N]` prompt + SHA-256), Ubuntu Zero-APT (`mawk | gawk`) compatibility, and 100% pure 7-bit ASCII / Unix LF across all 16 packaged files.
 
@@ -158,10 +167,10 @@ Select [0-10]:
    - Independent remote retention (`FTP_KEEP_COUNT`), automated remote pruning via `DELE`/`rm`, and zero local snapshot deletion.
    - Anti-Safe Links URL rewriting protection: strips `://` from alerts to prevent Microsoft 365 Defender ATP from distorting email layouts.
 
-6. **Complete Data & Metadata Preservation**:
+6. **Mailbox and LDAP Backup and Restore**:
    - **LDAP & Metadata**: Domains, accounts, password hashes (`userPassword`), display names (UTF-8), account quotas, email aliases, Distribution Lists (names, aliases, members), signatures (HTML & plain text), Sieve mail filters, and global admin roles (`zimbraIsAdminAccount TRUE`).
    - **Multi-valued Attributes**: Extended attributes (such as `zimbraMailForwardingAddress`) are preserved and restored with `+` prefix to prevent overwriting existing entries.
-   - **Deferred Account Status**: Accounts backed up as `closed` are temporarily placed in `maintenance` status during mailbox restore to bypass Zimbra REST `account.ACCOUNT_INACTIVE` rejections, and restored to `closed` upon completion.
+   - During mailbox import, `--allow-activation` permits temporarily setting an inactive destination account to `active`. The tool verifies the restored status and retains the journal if verification fails.
 
 7. **Versatile Disaster Recovery**:
    - Restore **Full Server**, **By Domain**, or **Specific Accounts**.

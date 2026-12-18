@@ -288,7 +288,7 @@ zb_tui_edit_scope() {
 zb_tui_edit_prune_timing() {
     zb_msg "Prune Timing (when to delete expired backups):"
     zb_msg "  1) after  - Delete oldest AFTER new backup succeeds (safe, recommended)"
-    zb_msg "  2) before - Delete oldest BEFORE running new backup (for low disk space)"
+    zb_msg "  2) before - Legacy setting, deletion deferred until verification"
     local p="1"
     [[ "$PRUNE_TIMING" == "before" ]] && p="2"
     p="$(zb_tui_prompt_default "Select timing (1/2)" "$p")" || return 1
@@ -394,7 +394,7 @@ zb_tui_job_edit_loop() {
         zb_msg "  4) Full Chain Cycle   : $cycle_disp"
         zb_msg "  5) Target Directory   : $tgt_disp"
         zb_msg "  6) Backup Scope       : $SCOPE_MODE ${SCOPE_VALUES:+($SCOPE_VALUES)}"
-        zb_msg "  7) Prune Timing       : $PRUNE_TIMING"
+        zb_msg "  7) Prune Timing       : after verification (configured: $PRUNE_TIMING)"
         zb_msg "  8) Parallel Workers   : $PARALLEL_JOBS"
         zb_msg "  9) Job Description    : $JOB_NAME"
         zb_msg " 10) Schedule Enabled   : $ENABLED"
@@ -1176,13 +1176,21 @@ _zb_tui_restore_snapshot_wizard() {
             *) mode_val="skip" ;;
         esac
         restore_args+=(--mode "$mode_val")
+
+        local allow_activation="" create_missing=""
+        allow_activation="$(zb_tui_prompt_yesno "Allow temporary activation of inactive destination accounts?" "no")" || return 0
+        if [[ "$allow_activation" == "yes" ]]; then restore_args+=(--allow-activation); fi
+        if [[ "$only_part" == "mailbox" ]]; then
+            create_missing="$(zb_tui_prompt_yesno "Create missing destination accounts and domains?" "no")" || return 0
+            if [[ "$create_missing" == "yes" ]]; then restore_args+=(--create-missing); fi
+        fi
     fi
 
     zb_msg ""
     local dry_yn=""
     dry_yn="$(zb_tui_prompt_yesno "Step 4 - Preview with Dry-Run first (no changes made)?" "no")" || return 0
     if [[ "$dry_yn" == "yes" ]]; then
-        zb_run_restore "${restore_args[@]}" --dry-run || true
+        zb_run_restore "${restore_args[@]}" --dry-run || { zb_pause; return 1; }
         local go_live=""
         go_live="$(zb_tui_prompt_yesno "Proceed with LIVE restore now?" "no")" || return 0
         [[ "$go_live" == "yes" ]] || { zb_pause; return 0; }

@@ -91,6 +91,32 @@ zb_read_manifest_meta() {
     [[ "$MF_FORMAT" == "zb-backup-v2" || "$MF_FORMAT" == "zb-full-v1" ]]
 }
 
+# Compare the inventory independently of sha256sum -c, which only checks listed files.
+zb_check_inventory() (
+    set -o pipefail
+    local snap="$1" sums="$2" skip="$3" sd
+    local -a dirs=()
+    cd "$snap" || return 1
+    for sd in domains admins dl accounts passwords attributes aliases signatures filters mailboxes; do
+        [[ "$sd" == mailboxes && "$skip" == 1 ]] && continue
+        [[ ! -L "$sd" ]] || return 1
+        if [[ -d "$sd" ]]; then dirs+=("$sd"); fi
+    done
+    (( ${#dirs[@]} > 0 )) || return 1
+    find "${dirs[@]}" -mindepth 1 ! -type d -printf '%y %p\n' |
+        awk -v skip="$skip" '
+        NR==FNR {
+            if (length($1)!=64 || $1 !~ /^[[:xdigit:]]+$/ || substr($0,65,2)!~/^ [ *]$/) exit 1
+            p=substr($0,67)
+            if (skip && p ~ /^mailboxes\//) next
+            if (++seen[p]!=1) exit 1
+            next
+        }
+        { if ($1!="f" || !seen[substr($0,3)]) exit 1; delete seen[substr($0,3)] }
+        END { for (p in seen) exit 1 }
+        ' "$sums" -
+)
+
 zb_verify_snapshot_dir() {
     local snap_dir="$1"
     local quiet="${2:-0}"
@@ -102,8 +128,14 @@ zb_verify_snapshot_dir() {
 
     local sum_tmp
     sum_tmp="$(mktemp "$ZB_RUN_DIR/.verify_sha.XXXXXX")" || return 1
-    awk '{ sub(/\r$/, "") } found { print } /^# --- sha256 ---$/ { found = 1 }' "$mf" > "$sum_tmp"
+    awk '{ sub(/\r$/, "") } found { print } /^# --- sha256 ---$/ { found = 1 }' "$mf" > "$sum_tmp" || { rm -f -- "$sum_tmp"; return 1; }
 
+    if [[ "$MF_FORMAT" == zb-backup-v2 && -s "$sum_tmp" ]] &&
+        ! zb_check_inventory "$snap_dir" "$sum_tmp" "$skip_mailboxes"; then
+        rm -f -- "$sum_tmp"
+        [[ "$quiet" == 1 ]] || zb_err "Incomplete or invalid checksum inventory: $snap_dir"
+        return 1
+    fi
     if [[ -s "$sum_tmp" ]]; then
         if [[ ( -n "$filter_file" && -s "$filter_file" ) || "$skip_mailboxes" == "1" ]]; then
             local filtered_sum
@@ -118,6 +150,8 @@ zb_verify_snapshot_dir() {
                             if (u != "") {
                                 has_filter = 1
                                 keep["accounts/active_accounts.txt"] = 1
+                                keep["accounts/failed_accounts.txt"] = 1
+                                keep["accounts/full_accounts.txt"] = 1
                                 keep["accounts/" u ".ldif"] = 1
                                 keep["passwords/" u ".shadow"] = 1
                                 keep["attributes/" u ".attrs"] = 1
@@ -143,7 +177,7 @@ zb_verify_snapshot_dir() {
                     }
                 }
             ' "$sum_tmp" > "$filtered_sum" || { rm -f -- "$sum_tmp" "$filtered_sum"; return 1; }
-            mv -f -- "$filtered_sum" "$sum_tmp"
+            mv -f -- "$filtered_sum" "$sum_tmp" || return 1
             if [[ ! -s "$sum_tmp" ]]; then
                 rm -f -- "$sum_tmp"
                 [[ "$quiet" == "1" ]] || zb_err "No matching SHA-256 checksums found in backup for selected account(s): $snap_dir"
@@ -165,6 +199,67 @@ zb_verify_snapshot_dir() {
     fi
     rm -f -- "$sum_tmp"
     return 0
+}
+
+# A partial snapshot can preserve good accounts, but cannot replace a good base.
+zb_check_mailbox_set() {
+    local dir="$1" kind="$2" allow_partial="${3:-0}" email f
+    local -A failed=()
+    [[ -s "$dir/accounts/active_accounts.txt" ]] || return 1
+    if [[ -s "$dir/accounts/failed_accounts.txt" ]]; then
+        [[ "$allow_partial" == 1 ]] || return 1
+        while IFS= read -r email; do
+            zb_valid_email "$email" || return 1
+            failed["$email"]=1
+        done < "$dir/accounts/failed_accounts.txt"
+    fi
+    while IFS= read -r email || [[ -n "$email" ]]; do
+        zb_valid_email "$email" || return 1
+        [[ -z "${failed[$email]:-}" ]] || continue
+        f="$dir/mailboxes/$email"
+        if [[ -f "$f.tgz" && ! -e "$f.empty" ]]; then
+            [[ -s "$f.tgz" ]] || return 1
+        elif [[ "$kind" != incr || ! -f "$f.empty" || -e "$f.tgz" ]]; then
+            zb_err "Missing or ambiguous mailbox data for $email in $dir"
+            return 1
+        fi
+    done < "$dir/accounts/active_accounts.txt"
+}
+
+# Use identical lineage checks for planning, merging and restore.
+zb_validate_chain() (
+    local step seq=0 job="" chain="" parent=none cp=0 host="" format=""
+    (( $# )) || return 1
+    for step in "$@"; do
+        zb_read_manifest_meta "$step/manifest" || return 1
+        if (( seq == 0 )); then
+            [[ "$MF_BACKUP_TYPE" == full ]] || return 1
+            job="$MF_JOB_ID"; chain="$MF_CHAIN_ID"; host="$MF_HOST"; format="$MF_FORMAT"
+        else
+            [[ "$format" == zb-backup-v2 && "$MF_FORMAT" == "$format" &&
+               "$MF_BACKUP_TYPE" == incr && -n "$chain" && "$chain" != standalone && "$MF_CHAIN_ID" == "$chain" &&
+                "$MF_JOB_ID" == "$job" && "$MF_HOST" == "$host" ]] || return 1
+        fi
+        if [[ "$MF_FORMAT" == zb-backup-v2 ]]; then
+            [[ -n "$host" && -n "$job" && -n "$chain" && -n "$MF_BACKUP_ID" && "$MF_PARENT_ID" == "$parent" &&
+               "$MF_CHAIN_SEQ" =~ ^[0-9]{1,9}$ && "$MF_CHECKPOINT_FROM" =~ ^[0-9]{1,12}$ &&
+               "$MF_CHECKPOINT_TO" =~ ^[0-9]{1,12}$ ]] || return 1
+            (( 10#$MF_CHAIN_SEQ == seq && 10#$MF_CHECKPOINT_TO >= cp &&
+               10#$MF_CHECKPOINT_FROM <= cp && 10#$MF_CHECKPOINT_FROM >= cp - 300 )) || return 1
+            cp=$((10#$MF_CHECKPOINT_TO))
+        fi
+        parent="$MF_BACKUP_ID"
+        seq=$((seq + 1))
+    done
+)
+
+zb_validate_sources() {
+    local source_dir
+    zb_validate_chain "$@" || { zb_err "Invalid chain lineage. Keeping original snapshots."; return 1; }
+    for source_dir in "$@"; do
+        zb_verify_snapshot_dir "$source_dir" || return 1
+        zb_check_mailbox_set "$source_dir" "$MF_BACKUP_TYPE" || return 1
+    done
 }
 
 zb_calc_dir_bytes() {
@@ -207,8 +302,10 @@ zb_write_manifest() {
     total_bytes="$(zb_calc_dir_bytes "$snap_dir")"
     local created_at_val="${created_at_override:-$(date -u '+%Y-%m-%dT%H:%M:%SZ')}"
 
-    local mf="$snap_dir/manifest"
-    {
+    local mf="$snap_dir/manifest" tmp_mf
+    tmp_mf="$(mktemp "$snap_dir/.manifest.XXXXXXXX")" || return 1
+    if ! (
+        set -o pipefail
         printf 'format=%s\n' "$ZB_SNAP_FORMAT"
         printf 'version=%s\n' "$ZB_VERSION"
         printf 'backup_id=%s\n' "$backup_id"
@@ -240,9 +337,11 @@ zb_write_manifest() {
                 find "${mf_dirs[@]}" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
             fi
         )
-    } > "$mf"
-    chmod 600 "$mf"
-    [[ -s "$mf" ]]
+    ) > "$tmp_mf" || ! grep -qE '^[a-fA-F0-9]{64} [ *]' "$tmp_mf" ||
+        ! chmod 600 "$tmp_mf" || ! mv -f -- "$tmp_mf" "$mf"; then
+        rm -f -- "$tmp_mf"
+        return 1
+    fi
 }
 
 # Ensure target directory path does not collide if multiple runs occur on the same day
@@ -399,7 +498,7 @@ zb_list_chain_steps() {
     (( had_nullglob == 1 )) || shopt -u nullglob
 }
 
-# Prune old snapshots/chains according to KEEP_COUNT and timing (`before` reserves 1 slot for upcoming backup)
+# Retention starts only after a replacement passes verification.
 zb_prune_job_storage() {
     local job_root="$1"
     local btype="$2"
@@ -407,26 +506,23 @@ zb_prune_job_storage() {
     local phase="$4"   # before | after
     local filter_jid="${5:-}"
 
+    [[ "$phase" == after ]] || return 0
+    [[ "$keep" =~ ^[1-9][0-9]{0,8}$ && -n "$filter_jid" ]] || return 1
     if [[ "$btype" == "forever_incremental" ]]; then
         zb_ffi_prune_and_merge "$job_root" "$keep" "$phase" "$filter_jid"
         return $?
     fi
 
     local target_keep="$keep"
-    if [[ "$phase" == "before" ]]; then
-        # Never delete the sole remaining valid backup/chain before creating a new one!
-        if (( keep <= 1 )); then
-            zb_log "Retention note: KEEP_COUNT=$keep with PRUNE_TIMING=before -> preserving the last existing backup until the new run completes."
-            return 0
-        fi
-        target_keep=$((keep - 1))
-    fi
-
     local -a items=()
     local it
     if [[ "$btype" == "full" ]]; then
         while IFS= read -r it; do
-            [[ -n "$it" ]] && items+=("$it")
+            [[ -n "$it" ]] || continue
+            zb_read_manifest_meta "$it/manifest" || return 1
+            # Partial exports are useful for individual restores but never fill a retention slot.
+            [[ "$MF_FAILED_ACCOUNTS_COUNT" == 0 && ! -s "$it/accounts/failed_accounts.txt" ]] || continue
+            items+=("$it")
         done < <(zb_list_full_job_snapshots "$job_root" "$filter_jid")
     else
         while IFS= read -r it; do
@@ -439,10 +535,27 @@ zb_prune_job_storage() {
         return 0
     fi
 
+    # A caller may request retention independently of job execution.
+    local newest="${items[$((total - 1))]}"
+    [[ -f "$newest/manifest" ]] || return 1
+    zb_read_manifest_meta "$newest/manifest" || return 1
+    [[ "$MF_JOB_ID" == "$filter_jid" && "$MF_HOST" == "$(zb_host_label)" && "$MF_FAILED_ACCOUNTS_COUNT" == 0 ]] || return 1
+    zb_check_mailbox_set "$newest" full || return 1
+    if [[ "$newest" != "${ZB_FFI_LAST_FINAL_DIR:-}" ]]; then
+        # Prevent clock rollback from pruning the just-created snapshot.
+        if [[ -n "${ZB_FFI_LAST_FINAL_DIR:-}" ]]; then
+            local retained_id="$MF_CHAIN_ID"
+            zb_read_manifest_meta "$ZB_FFI_LAST_FINAL_DIR/manifest" || return 1
+            [[ "$MF_BACKUP_TYPE" == incr && "$MF_CHAIN_ID" == "$retained_id" ]] || return 1
+        fi
+        zb_verify_snapshot_dir "$newest" || return 1
+    fi
     local remove_cnt=$((total - target_keep))
     local idx=0
     while (( idx < remove_cnt )); do
         local victim="${items[$idx]}"
+        [[ -f "$victim/manifest" ]] || return 1
+        zb_read_manifest_meta "$victim/manifest" && [[ "$MF_JOB_ID" == "$filter_jid" && "$MF_HOST" == "$(zb_host_label)" ]] || return 1
         if [[ ("$btype" == "incremental" || "$btype" == "synthetic_full") && -f "$victim/manifest" ]]; then
             # Delete incremental steps in reverse order (highest seq -> 000 base full) so an interrupt never orphans incrementals
             local -a victim_steps=()
@@ -450,21 +563,22 @@ zb_prune_job_storage() {
             while IFS= read -r step_dir; do
                 [[ -n "$step_dir" ]] && victim_steps+=("$step_dir")
             done < <(zb_list_chain_steps "$victim")
+            zb_validate_chain "${victim_steps[@]}" || return 1
             v_idx=$(( ${#victim_steps[@]} - 1 ))
             while (( v_idx >= 0 )); do
                 step_dir="${victim_steps[$v_idx]}"
                 if [[ -d "$step_dir" && ! -L "$step_dir" ]]; then
                     zb_log "Pruning expired backup chain step (${phase}, keeping ${keep} chains): $step_dir"
-                    rm -rf -- "$step_dir"
+                    rm -rf -- "$step_dir" || return 1
                 fi
                 v_idx=$((v_idx - 1))
             done
             if [[ -d "$victim" && ! -L "$victim" ]]; then
-                rm -rf -- "$victim"
+                rm -rf -- "$victim" || return 1
             fi
         elif [[ -d "$victim" && ! -L "$victim" ]]; then
             zb_log "Pruning expired backup (${phase}, keeping ${keep}): $victim"
-            rm -rf -- "$victim"
+            rm -rf -- "$victim" || return 1
         fi
         idx=$((idx + 1))
     done
@@ -523,6 +637,20 @@ zb_plan_incremental_step() {
         return 0
     fi
 
+    zb_validate_chain "${steps[@]}" || { zb_err "Inconsistent chain. Cannot append a delta."; return 1; }
+    zb_read_manifest_meta "${steps[0]}/manifest" || return 1
+    if [[ "$MF_JOB_ID" != "$filter_jid" || "$MF_HOST" != "$(zb_host_label)" ]]; then
+        zb_err "Chain job or host changed. Review the source before scheduling --force-full."
+        return 1
+    fi
+    if [[ "$BACKUP_TYPE" == forever_incremental || "$BACKUP_TYPE" == synthetic_full || "$synthetic_full_flag" == 1 ]]; then
+        for s in "${steps[@]}"; do
+            if [[ -s "$s/accounts/failed_accounts.txt" ]]; then
+                zb_err "Partial history cannot be merged. Schedule --force-full after checking available resources."
+                return 1
+            fi
+        done
+    fi
     local base_step="${steps[0]}"
     local last_step="${steps[$((${#steps[@]} - 1))]}"
     local incr_count=$(( ${#steps[@]} - 1 ))
@@ -680,7 +808,8 @@ zb_filter_accounts_by_scope() {
                 if zmprov -l ga "$item" zimbraId >/dev/null 2>&1; then
                     printf '%s\n' "${item,,}" >> "$out_file"
                 else
-                    zb_log "WARNING: Scoped account not found on Zimbra server: $item"
+                    zb_err "Cannot confirm requested account: $item"
+                    return 1
                 fi
             fi
         fi
@@ -803,11 +932,11 @@ zb_export_metadata_stage() {
         fi
     done 3< "$stage_dir/domains/domains.txt"
 
-    zmprov -l gaaa </dev/null 2>/dev/null | tr -d '\r' | LC_ALL=C sort -u > "$stage_dir/admins/admins.txt" || true
+    zmprov -l gaaa </dev/null 2>/dev/null | tr -d '\r' | LC_ALL=C sort -u > "$stage_dir/admins/admins.txt" || return 1
 
     local all_dls
     all_dls="$(mktemp "$ZB_RUN_DIR/.dls.XXXXXX")" || return 1
-    zmprov -l gadl </dev/null 2>/dev/null | tr -d '\r' | LC_ALL=C sort -u > "$all_dls" || true
+    zmprov -l gadl </dev/null 2>/dev/null | tr -d '\r' | LC_ALL=C sort -u > "$all_dls" || return 1
     : > "$stage_dir/dl/distribution_lists.txt"
     local dl
     while IFS= read -r dl <&3; do
@@ -886,7 +1015,7 @@ zb_export_metadata_stage() {
     local all_acc
     all_acc="$(mktemp "$ZB_RUN_DIR/.all_acc.XXXXXX")" || return 1
     zb_list_active_accounts "$all_acc" || { rm -f -- "$all_acc"; return 1; }
-    zb_filter_accounts_by_scope "$all_acc" "$stage_dir/accounts/active_accounts.txt" "$scope_mode" "$scope_values"
+    zb_filter_accounts_by_scope "$all_acc" "$stage_dir/accounts/active_accounts.txt" "$scope_mode" "$scope_values" || return 1
     rm -f -- "$all_acc"
 
     # Strictly exclude distribution lists / groups so they are never processed as mailbox accounts
@@ -990,18 +1119,17 @@ zb_export_metadata_stage() {
         local sig_cnt=0
         sig_cnt="$(wc -l < "$sig_accs_tmp" | awk '{print $1}')"
         zb_log "Exporting email signatures for ${sig_cnt} account(s)..."
-        zb_export_signatures_batch "$sig_accs_tmp" "$stage_dir/signatures" || true
+        zb_export_signatures_batch "$sig_accs_tmp" "$stage_dir/signatures" || return 1
     fi
     rm -f -- "$sig_accs_tmp"
 
-    if (( total_acc > 0 && exported_count == 0 )); then
+    if (( exported_count != total_acc )); then
         rm -f -- "$valid_acc_tmp"
-        zb_err "Failed to export LDAP record for any account in scope."
+        zb_err "Incomplete LDAP export ($exported_count/$total_acc). Preserving existing recovery points."
         return 1
     fi
-
     zb_log "Exported LDAP metadata for ${exported_count}/${total_acc} account(s)."
-    mv -f -- "$valid_acc_tmp" "$stage_dir/accounts/active_accounts.txt"
+    mv -f -- "$valid_acc_tmp" "$stage_dir/accounts/active_accounts.txt" || return 1
 
     return 0
 }
@@ -1020,7 +1148,7 @@ zb_find_unarchived_chain_accounts() {
     (( ${#prior_dirs[@]} > 0 )) || return 0
 
     local archived_tmp
-    archived_tmp="$(mktemp "$ZB_RUN_DIR/.chain_arch_accs.XXXXXX")" || return 0
+    archived_tmp="$(mktemp "$ZB_RUN_DIR/.chain_arch_accs.XXXXXX")" || return 1
     local d f base_acc
     shopt -s nullglob
     for d in "${prior_dirs[@]}"; do
@@ -1129,6 +1257,9 @@ zb_export_mailboxes_parallel() {
     local fail_dir
     fail_dir="$(mktemp -d "$ZB_RUN_DIR/.workers_fail.XXXXXX")" || return 1
 
+    if [[ "$step_type" == incr && -s "$force_full_accs_file" ]]; then
+        cp -- "$force_full_accs_file" "$stage_dir/accounts/full_accounts.txt" || return 1
+    fi
     local same_zimbra_fs=0
     zb_same_filesystem "$stage_dir" "$ZB_ZIMBRA_HOME" && same_zimbra_fs=1 || true
 
@@ -1138,7 +1269,7 @@ zb_export_mailboxes_parallel() {
     local -a pids=()
     local -A pid_idx=() pid_email=() idx_email=()
     local idx=0 email batch_counter=0 now_ts=0 aborted_fast=0 w_pid="" w_rc=0 w_idx="" w_em=""
-    local fail_fast_limit="${ZB_FAIL_FAST_THRESHOLD:-8}"
+    local initial_success=0 fail_fast_limit="${ZB_FAIL_FAST_THRESHOLD:-8}"
     [[ "$fail_fast_limit" =~ ^[0-9]+$ ]] || fail_fast_limit=8
     while IFS= read -r email <&3; do
         [[ -n "$email" ]] || continue
@@ -1147,11 +1278,12 @@ zb_export_mailboxes_parallel() {
         idx_email["$idx"]="$email"
 
         # Fail-fast circuit breaker: if first N accounts all fail with 0 successes, abort early
-        if (( fail_fast_limit > 0 && idx > fail_fast_limit )); then
+        if (( initial_success == 0 && fail_fast_limit > 0 && idx > fail_fast_limit )); then
             shopt -s nullglob
             local -a cur_oks=("$fail_dir"/*.ok)
             local -a cur_fails=("$fail_dir"/*.fail)
             shopt -u nullglob
+            if (( ${#cur_oks[@]} > 0 )); then initial_success=1; fi
             if (( ${#cur_oks[@]} == 0 && ${#cur_fails[@]} >= fail_fast_limit )); then
                 zb_log "ERROR: Fail-fast triggered after ${#cur_fails[@]} consecutive mailbox export failures with 0 successes (systemic auth/SSL/connectivity issue)."
                 zb_terminate_active_workers
@@ -1287,6 +1419,11 @@ zb_export_mailboxes_parallel() {
     local ok_cnt="${#oks[@]}"
     local fail_cnt="${#fails[@]}"
     local gone_cnt="${#gones[@]}"
+    if (( ok_cnt == 0 && gone_cnt == total )); then
+        rm -rf -- "$fail_dir"
+        zb_err "No successful mailbox export. Preserving the previous snapshot."
+        return 1
+    fi
     if (( fail_cnt > 0 || aborted_fast == 1 || (ok_cnt + gone_cnt) < total )); then
         local failed_emails=""
         if (( fail_cnt > 0 )); then
@@ -1305,11 +1442,11 @@ zb_export_mailboxes_parallel() {
 
         # Partial-success tolerance: preserve all healthy account backups, record failed accounts,
         # alert admin with [WARN], and automatically retry failed accounts as Full on next run.
-        cat "$fail_dir"/*.fail | LC_ALL=C sort -u > "$stage_dir/accounts/failed_accounts.txt"
+        cat "$fail_dir"/*.fail | LC_ALL=C sort -u > "$stage_dir/accounts/failed_accounts.txt" || return 1
         rm -rf -- "$fail_dir"
         ZB_MBOX_PARTIAL_FAIL_COUNT="$fail_cnt"
         ZB_MBOX_PARTIAL_FAIL_LIST="$failed_emails"
-        zb_log "WARNING: Partial mailbox export (${ok_cnt} succeeded, ${fail_cnt} failed: ${failed_emails}). Keeping ${ok_cnt} valid mailbox backup(s); failed account(s) will auto-retry as Full on next run."
+        zb_log "WARNING: Partial mailbox export (${ok_cnt} succeeded, ${fail_cnt} failed: ${failed_emails}). Keeping ${ok_cnt} valid mailbox backup(s); review the recovery instructions for this backup mode."
         return 0
     fi
 
@@ -1433,6 +1570,7 @@ zb_synthesize_account_mailbox() {
     # Case 2: Only 1 archive exists across all sources (unchanged since base, or only in 1 incr)
     if (( ${#tgz_list[@]} == 1 )); then
         local single_tgz="${tgz_list[0]}"
+        tar -tzf "$single_tgz" >/dev/null 2>&1 || return 1
         ln "$single_tgz" "$out_tgz" 2>/dev/null || cp -p -- "$single_tgz" "$out_tgz" || return 1
         return 0
     fi
@@ -1675,13 +1813,7 @@ zb_ffi_prune_and_merge() {
     local filter_jid="${4:-}"
 
     local target_keep="$keep"
-    if [[ "$phase" == "before" ]]; then
-        if (( keep <= 1 )); then
-            zb_log "Retention note: KEEP_COUNT=$keep with PRUNE_TIMING=before -> preserving existing FFI chain until new run completes."
-            return 0
-        fi
-        target_keep=$((keep - 1))
-    fi
+    [[ "$phase" == after ]] || return 0
 
     local -a chains=()
     local c
@@ -1693,26 +1825,41 @@ zb_ffi_prune_and_merge() {
         return 0
     fi
 
+    if (( ${#chains[@]} > 1 )); then
+        local replacement="${chains[$((${#chains[@]} - 1))]}"
+        zb_validate_sources "$replacement" || return 1
+        [[ "$MF_JOB_ID" == "$filter_jid" && "$MF_HOST" == "$(zb_host_label)" ]] || return 1
+        if [[ -n "${ZB_FFI_LAST_FINAL_DIR:-}" ]]; then
+            local retained_id="$MF_CHAIN_ID"
+            zb_read_manifest_meta "$ZB_FFI_LAST_FINAL_DIR/manifest" || return 1
+            [[ "$MF_CHAIN_ID" == "$retained_id" ]] || return 1
+        fi
+    fi
     # Prune any superseded old FFI chains if --force-full seeded a newer chain (reverse order: incr -> full)
     if (( ${#chains[@]} > 1 )); then
         local ch_i=0 ch_del_cnt=$(( ${#chains[@]} - 1 ))
         while (( ch_i < ch_del_cnt )); do
             local old_chain="${chains[$ch_i]}"
+            zb_read_manifest_meta "$old_chain/manifest" || return 1
+            [[ "$MF_JOB_ID" == "$filter_jid" && "$MF_HOST" == "$(zb_host_label)" ]] || return 1
             local -a old_steps=()
             local old_step os_i
             while IFS= read -r old_step; do
                 [[ -n "$old_step" ]] && old_steps+=("$old_step")
             done < <(zb_list_chain_steps "$old_chain")
+            zb_validate_chain "${old_steps[@]}" || return 1
             os_i=$(( ${#old_steps[@]} - 1 ))
             while (( os_i >= 0 )); do
                 old_step="${old_steps[$os_i]}"
                 if [[ -d "$old_step" && ! -L "$old_step" ]]; then
                     zb_log "Pruning superseded FFI chain step: $old_step"
-                    rm -rf -- "$old_step"
+                    rm -rf -- "$old_step" || return 1
                 fi
                 os_i=$((os_i - 1))
             done
-            [[ -d "$old_chain" && ! -L "$old_chain" ]] && rm -rf -- "$old_chain"
+            if [[ -d "$old_chain" && ! -L "$old_chain" ]]; then
+                rm -rf -- "$old_chain" || return 1
+            fi
             ch_i=$((ch_i + 1))
         done
     fi
@@ -1736,6 +1883,7 @@ zb_ffi_prune_and_merge() {
     while (( total_points > target_keep && total_points >= 2 )); do
         base_full="${steps[0]}"
         local oldest_incr="${steps[1]}"
+        zb_validate_sources "${steps[@]}" || return 1
 
         zb_log "FFI merge: merging oldest incremental (${oldest_incr##*/}) into base full (${base_full##*/})..."
 
@@ -1757,10 +1905,9 @@ zb_ffi_prune_and_merge() {
             return 1
         fi
 
-        local stage_dir="$job_root/.pending.merge_ffi.$$"
+        local stage_dir
+        stage_dir="$(mktemp -d "$job_root/.pending.merge_ffi.XXXXXXXX")" || return 1
         ZB_ACTIVE_MERGE_DIR="$stage_dir"
-        rm -rf -- "$stage_dir"
-        zb_mkdir_secure "$stage_dir" || return 1
 
         # 1. Copy latest metadata snapshot from oldest_incr (and ensure all 10 standard subdirs exist)
         local meta_sub
@@ -1811,7 +1958,8 @@ zb_ffi_prune_and_merge() {
             final_base_dir="$(zb_unique_path "$job_root/${new_base_name}")"
         fi
         local final_leaf="${final_base_dir##*/}"
-        local ffi_chain_id="$active_chain_id"
+        # A roll-forward changes every parent link. Never mix generations remotely.
+        local ffi_chain_id="ffi-${filter_jid}-${oldest_cp_to}-${BASHPID:-$$}"
 
         # Preserve oldest_incr's original created_at so rolled-forward base full does not jump to index [1]
         if ! zb_write_manifest "$stage_dir" "incremental/${final_leaf}" "${filter_jid:-${JOB_ID:-default}}" \
@@ -1821,9 +1969,15 @@ zb_ffi_prune_and_merge() {
             return 1
         fi
 
-        # 4. Millisecond atomic swap: move live base_full aside -> commit stage_dir -> delete old base + merged incr
-        local old_base_pending="$job_root/.pending.old_base.$$"
-        rm -rf -- "$old_base_pending"
+        # Keep a recoverable copy of every old step until the entire new chain verifies.
+        zb_verify_snapshot_dir "$stage_dir" && zb_check_mailbox_set "$stage_dir" full || return 1
+        local recovery="$job_root/.ffi-recovery-${filter_jid}" prior
+        (umask 077; mkdir -- "$recovery") || return 1
+        for prior in "${steps[@]}"; do
+            cp -al -- "$prior" "$recovery/" 2>/dev/null || cp -a -- "$prior" "$recovery/" || return 1
+        done
+        printf '%s\n' "${steps[@]}" > "$recovery/READY" || return 1
+        local old_base_pending="$recovery/.original"
         if ! mv -- "$base_full" "$old_base_pending"; then
             zb_err "Failed moving old FFI base full to pending swap path"
             rm -rf -- "$stage_dir"
@@ -1844,7 +1998,7 @@ zb_ffi_prune_and_merge() {
         ZB_ACTIVE_OLD_BASE_SRC=""
         ZB_ACTIVE_OLD_BASE_TMP=""
         ZB_ACTIVE_MERGE_DIR=""
-        rm -rf -- "$old_base_pending" "$oldest_incr"
+        mv -- "$oldest_incr" "$recovery/.merged" || return 1
         ZB_FFI_MERGED_NEW_BASE="$final_base_dir"
         if [[ -n "$ZB_FFI_LAST_FINAL_DIR" && ( "$ZB_FFI_LAST_FINAL_DIR" == "$base_full" || "$ZB_FFI_LAST_FINAL_DIR" == "$oldest_incr" ) ]]; then
             ZB_FFI_LAST_FINAL_DIR="$final_base_dir"
@@ -1881,13 +2035,14 @@ zb_ffi_prune_and_merge() {
                 # Update manifest metadata atomically on the same filesystem
                 if [[ -f "$cur_dir/manifest" ]]; then
                     local mf_tmp="${cur_dir}/.manifest.tmp.$$"
-                    if awk -v new_seq="$new_seq" -v new_parent="$prev_parent_id" -v new_bid="incremental/${cur_dir##*/}" '
+                    if awk -v new_chain="$ffi_chain_id" -v new_seq="$new_seq" -v new_parent="$prev_parent_id" -v new_bid="incremental/${cur_dir##*/}" '
+                        /^chain_id=/ { print "chain_id=" new_chain; next }
                         /^chain_seq=/ { print "chain_seq=" new_seq; next }
                         /^parent_id=/ { print "parent_id=" new_parent; next }
                         /^backup_id=/ { print "backup_id=" new_bid; next }
                         { print }
                     ' "$cur_dir/manifest" > "$mf_tmp"; then
-                        mv -f -- "$mf_tmp" "$cur_dir/manifest"
+                        mv -f -- "$mf_tmp" "$cur_dir/manifest" || return 1
                         chmod 600 "$cur_dir/manifest"
                     else
                         rm -f -- "$mf_tmp"
@@ -1905,6 +2060,9 @@ zb_ffi_prune_and_merge() {
         while IFS= read -r s; do
             [[ -n "$s" ]] && steps+=("$s")
         done < <(zb_list_chain_steps "$final_base_dir" "$ffi_chain_id")
+        (( ${#steps[@]} == total_points - 1 )) || return 1
+        zb_validate_sources "${steps[@]}" || return 1
+        rm -rf -- "$recovery" || return 1
         total_points="${#steps[@]}"
     done
 
@@ -1955,12 +2113,13 @@ zb_execute_synthetic_full_stage() {
 
     # 3. Pull interim delta from Zimbra inside stage_dir so cleanup_job_run removes it on abort
     #    (any brand-new or previously failed unarchived account in the chain automatically exports Full)
+    zb_validate_sources "${chain_steps[@]}" || return 1
     local delta_stage="$stage_dir/.pending_delta.$$"
     rm -rf -- "$delta_stage"
     zb_mkdir_secure "$delta_stage" "$delta_stage/accounts" "$delta_stage/mailboxes" || return 1
     cp -f -- "$stage_dir/accounts/active_accounts.txt" "$delta_stage/accounts/active_accounts.txt"
     local sfb_force_full_accs="$delta_stage/accounts/.force_full.txt"
-    zb_find_unarchived_chain_accounts "$delta_stage/accounts/active_accounts.txt" "$sfb_force_full_accs" "${chain_steps[@]}"
+    zb_find_unarchived_chain_accounts "$delta_stage/accounts/active_accounts.txt" "$sfb_force_full_accs" "${chain_steps[@]}" || return 1
 
     zb_log "Pulling incremental delta from live Zimbra since checkpoint ($cp_from)..."
     ZB_DELTA_LDIF_DIR="$stage_dir/accounts"
@@ -2015,6 +2174,45 @@ TRANSFER_DURATION=0
 TRANSFER_ERROR=""
 TRANSFER_PORT=""
 
+# A private namespace keeps legacy repositories readable and out of retention.
+zb_remote_namespace() {
+    local node digest
+    node="$(zmhostname 2>/dev/null || hostname -f 2>/dev/null || hostname)" || return 1
+    [[ -n "$node" && -n "$1" ]] || return 1
+    digest="$(printf '%s\n%s\n' "$node" "$1" | sha256sum)" || return 1
+    printf 'zb-%s' "${digest:0:24}"
+}
+
+# Check the new destination before publishing a delta, especially after migration.
+# Require the exact archive and sidecar names of every prerequisite without
+# downloading old archives or silently uploading a new Full.
+zb_remote_has_parents() (
+    local snap="$1" url="$2" client="$3" listing line dir leaf hash stem
+    shift 3
+    zb_read_manifest_meta "$snap/manifest" || return 1
+    [[ "$MF_BACKUP_TYPE" == incr ]] || return 0
+    local -A present=()
+    local -a chain=()
+    listing="$("$client" "$@" --max-time 120 --list-only "$url" 2>/dev/null)" || return 1
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        [[ "$line" =~ ^[a-zA-Z0-9._+-]+-zb-[a-f0-9]{64}\.(tar|manifest)$ ]] || continue
+        present["$line"]=1
+    done <<< "$listing"
+    while IFS= read -r dir; do
+        chain+=("$dir")
+        if [[ "$dir" == "$snap" ]]; then
+            zb_validate_chain "${chain[@]}"
+            return $?
+        fi
+        leaf="${dir##*/}"
+        hash="$(sha256sum "$dir/manifest")" || return 1
+        stem="${leaf:0:155}-zb-${hash:0:64}"
+        [[ -n "${present[$stem.tar]:-}" && -n "${present[$stem.manifest]:-}" ]] || return 1
+    done < <(zb_list_chain_steps "$snap")
+    return 1
+)
+
 zb_upload_snapshot() {
     local snap_dir="$1"
     local job_id="$2"
@@ -2066,8 +2264,14 @@ zb_upload_snapshot() {
     fi
     [[ "$remote_dir" == /* ]] || remote_dir="/$remote_dir"
 
-    local tar_name="${snap_leaf}.tar"
-    local manifest_name="${snap_leaf}.manifest"
+    local namespace digest
+    namespace="$(zb_remote_namespace "$job_id")" || return 1
+    remote_dir="${remote_dir}${namespace}/"
+    digest="$(sha256sum "$snap_dir/manifest")" || return 1
+    # Publish the sidecar last. Incomplete streams never become restore candidates.
+    local stem="${snap_leaf:0:155}-zb-${digest:0:64}"
+    local tar_name="$stem.tar"
+    local manifest_name="$stem.manifest"
 
     local snap_bytes=0
     snap_bytes="$(zb_calc_dir_bytes "$snap_dir")"
@@ -2114,6 +2318,13 @@ zb_upload_snapshot() {
     local curl_proto="$proto" curl_bin
     [[ "$proto" == "ftp" && "${FTP_SSL:-no}" == "yes" ]] && curl_proto="ftps"
     curl_bin="$(zb_resolve_curl_bin "$curl_proto")"
+    if [[ "$step_type" == incr || "$step_type" == incremental ]] &&
+        ! zb_remote_has_parents "$snap_dir" "${base_url}${enc_remote_dir}" "$curl_bin" "${curl_args[@]}"; then
+        TRANSFER_ERROR="Cannot confirm remote chain. Check destination, then schedule --force-full if needed."
+        zb_log "WARNING: $TRANSFER_ERROR"
+        rm -f -- "$cfg"
+        return 1
+    fi
     zb_log "Streaming snapshot archive via $proto ($port) to: $target_tar_url (~$(zb_human_bytes "$snap_bytes"))"
     local up_start up_end up_rc=0 mf_rc=0 up_err="" up_try=1
     up_start="$(date +%s)"
@@ -2144,15 +2355,6 @@ zb_upload_snapshot() {
         fi
         up_try=$((up_try + 1))
     done
-
-    if (( up_rc != 0 && mf_rc == 0 )); then
-        # Clean up any partial/truncated remote .tar left behind by failed stream
-        if [[ "$proto" == "sftp" ]]; then
-            "$curl_bin" "${curl_args[@]}" -Q "rm ${remote_dir}${tar_name}" "${base_url}${enc_remote_dir}" >/dev/null 2>&1 || true
-        else
-            "$curl_bin" "${curl_args[@]}" -Q "DELE ${remote_dir}${tar_name}" "${base_url}${enc_remote_dir}" >/dev/null 2>&1 || true
-        fi
-    fi
 
     up_end="$(date +%s)"
     TRANSFER_DURATION=$((up_end - up_start))
@@ -2185,6 +2387,7 @@ zb_sort_backup_names_chronologically() {
             name = $0
             stem = name
             sub(/\.(tar\.gz|tgz|tar|manifest)$/, "", stem)
+            sub(/-zb-[a-f0-9]+$/, "", stem)
             step = 0
             if (match(stem, /^[0-9][0-9][0-9][0-9]*[_-]/)) {
                 step = substr(stem, 1, RLENGTH - 1) + 0
@@ -2215,11 +2418,11 @@ zb_sort_backup_names_chronologically() {
 
 # Automatically prune old remote .tar and .manifest files on FTP/SFTP server according to FTP_KEEP_COUNT.
 # Completely independent of local KEEP_COUNT; preserves all local backups untouched.
-zb_prune_remote_storage() {
+zb_prune_remote_storage() (
     local job_id="$1"
     local btype="$2"
     local chain_sub="${3:-}"
-    local keep="${4:-7}"
+    local keep="${4:-7}" expected="${5:-}"
 
     local upload_enabled="${FTP_UPLOAD:-${FTP_ENABLED:-no}}"
     if [[ "$upload_enabled" != "yes" ]]; then
@@ -2282,6 +2485,9 @@ zb_prune_remote_storage() {
         target_dir="${remote_base}/${cat_sub}/"
     fi
     [[ "$target_dir" == /* ]] || target_dir="/$target_dir"
+    local namespace
+    namespace="$(zb_remote_namespace "$job_id")" || return 1
+    target_dir="${target_dir}${namespace}/"
     local enc_target_dir
     enc_target_dir="$(zb_url_encode_path "$target_dir")"
 
@@ -2289,144 +2495,88 @@ zb_prune_remote_storage() {
     local curl_proto="$proto" curl_bin list_raw
     [[ "$proto" == "ftp" && "${FTP_SSL:-no}" == "yes" ]] && curl_proto="ftps"
     curl_bin="$(zb_resolve_curl_bin "$curl_proto")"
-    list_raw="$("$curl_bin" "${curl_base[@]}" --list-only "${base_url}${enc_target_dir}" 2>/dev/null || true)"
-    if [[ -z "$list_raw" ]]; then
-        rm -f -- "$cfg"
-        return 0
-    fi
-
-    local -a chain_items=() tar_items=()
-    local line
+    local work=""
+    trap 'rm -f -- "$cfg"; if [[ -n "$work" ]]; then rm -rf -- "$work"; fi' EXIT
+    list_raw="$("$curl_bin" "${curl_base[@]}" --list-only "${base_url}${enc_target_dir}" 2>/dev/null)" || return 1
+    if [[ -z "$list_raw" ]]; then [[ -z "$expected" ]]; return $?; fi
+    work="$(mktemp -d "$ZB_RUN_DIR/.remote.XXXXXXXX")" || return 1
+    local line stem group seq digest hash i key d owner expected_stem=""
+    local -A files=() counts=() steps=()
+    local -a ordered=() chain_dirs=()
+    owner="$(zb_host_label)" || return 1
     while IFS= read -r line; do
-        line="$(zb_trim "$line")"
-        line="${line##* }"
-        line="${line##*/}"
-        [[ -n "$line" ]] || continue
-        if [[ "$line" == chain-* ]]; then
-            chain_items+=("$line")
-        elif [[ "$line" == full-*.tar || "$line" == backup-full-*.tar || "$line" == [0-9][0-9][0-9]*-incremental-*.tar || "$line" == backup-*.tar ]]; then
-            tar_items+=("$line")
-        fi
+        line="${line%$'\r'}"
+        [[ "$line" =~ ^[a-zA-Z0-9._+-]+-zb-[a-f0-9]{64}\.(tar|manifest)$ ]] || continue
+        files["$line"]=1
     done <<< "$list_raw"
-
-    if (( ${#chain_items[@]} > 0 )); then
-        local -a sorted_chains=()
-        while IFS= read -r line; do
-            [[ -n "$line" ]] && sorted_chains+=("$line")
-        done < <(printf '%s\n' "${chain_items[@]}" | zb_sort_backup_names_chronologically)
-
-        local total_chains="${#sorted_chains[@]}"
-        if (( total_chains > keep )); then
-            local remove_cnt=$((total_chains - keep))
-            local i=0
-            while (( i < remove_cnt )); do
-                local victim_chain="${sorted_chains[$i]}"
-                local chain_dir="${target_dir}${victim_chain}/"
-                local cfiles_raw
-                cfiles_raw="$("$curl_bin" "${curl_base[@]}" --list-only "${base_url}${chain_dir}" 2>/dev/null || true)"
-                if [[ -n "$cfiles_raw" ]]; then
-                    local f
-                    while IFS= read -r f; do
-                        f="$(zb_trim "$f")"
-                        f="${f##* }"
-                        f="${f##*/}"
-                        [[ -n "$f" ]] || continue
-                        if [[ "$proto" == "sftp" ]]; then
-                            "$curl_bin" "${curl_base[@]}" -Q "rm ${chain_dir}${f}" "${base_url}/" >/dev/null 2>&1 || true
-                        else
-                            "$curl_bin" "${curl_base[@]}" -Q "DELE ${chain_dir}${f}" "${base_url}/" >/dev/null 2>&1 || true
-                        fi
-                    done <<< "$cfiles_raw"
-                fi
-                if [[ "$proto" == "sftp" ]]; then
-                    "$curl_bin" "${curl_base[@]}" -Q "rmdir ${target_dir}${victim_chain}" "${base_url}/" >/dev/null 2>&1 || true
-                else
-                    "$curl_bin" "${curl_base[@]}" -Q "RMD ${target_dir}${victim_chain}" "${base_url}/" >/dev/null 2>&1 || true
-                fi
-                zb_log "[FTP] Pruned expired remote chain: ${victim_chain} (retained ${keep} remote chains)"
-                i=$((i + 1))
-            done
-        fi
+    if [[ -n "$expected" ]]; then
+        digest="$(sha256sum "$expected/manifest")" || return 1
+        stem="${expected##*/}"
+        stem="${stem:0:155}-zb-${digest:0:64}"
+        [[ -n "${files[$stem.tar]:-}" && -n "${files[$stem.manifest]:-}" ]] || return 1
+        expected_stem="$stem"
     fi
-
-    if (( ${#tar_items[@]} > 0 )); then
-        local -a sorted_tars=()
-        while IFS= read -r line; do
-            [[ -n "$line" ]] && sorted_tars+=("$line")
-        done < <(printf '%s\n' "${tar_items[@]}" | zb_sort_backup_names_chronologically)
-
-        local total_tars="${#sorted_tars[@]}"
-        local remove_cnt=0
-        if [[ "$btype" == "incremental" || "$btype" == "synthetic_full" || "$btype" == "forever_incremental" ]]; then
-            # Chain-safe remote pruning: group by base full-*.tar so incremental .tar files
-            # are never orphaned by deleting their base full archive independently.
-            local -a full_indices=()
-            local idx_t=0
-            while (( idx_t < total_tars )); do
-                if [[ "${sorted_tars[$idx_t]}" == full-*.tar || "${sorted_tars[$idx_t]}" == backup-full-*.tar ]]; then
-                    full_indices+=("$idx_t")
-                fi
-                idx_t=$((idx_t + 1))
-            done
-            local full_cnt="${#full_indices[@]}"
-            if (( full_cnt > keep )); then
-                local keep_start_pos=$((full_cnt - keep))
-                remove_cnt="${full_indices[$keep_start_pos]}"
-            fi
-        else
-            if (( total_tars > keep )); then
-                remove_cnt=$((total_tars - keep))
-            fi
+    for line in "${!files[@]}"; do
+        stem="${line%.*}"
+        [[ -n "${files[$stem.tar]:-}" && -n "${files[$stem.manifest]:-}" ]] || return 1
+        [[ "$line" == *.manifest ]] || continue
+        d="$work/$stem"
+        mkdir -- "$d" || return 1
+        "$curl_bin" "${curl_base[@]}" --max-time 30 -o "$d/manifest" \
+            "${base_url}${enc_target_dir}$line" >/dev/null 2>&1 || return 1
+        digest="$(sha256sum "$d/manifest")" || return 1
+        [[ "${digest:0:64}" == "${stem##*-zb-}" ]] || return 1
+        zb_read_manifest_meta "$d/manifest" || return 1
+        [[ "$MF_JOB_ID" == "$job_id" && "$MF_HOST" == "$owner" &&
+           "$MF_FORMAT" == zb-backup-v2 && "$MF_FAILED_ACCOUNTS_COUNT" == 0 &&
+           "$MF_CHECKPOINT_TO" =~ ^[0-9]{1,12}$ && "$MF_CHAIN_SEQ" =~ ^[0-9]{1,9}$ ]] || return 1
+        [[ "$MF_CHAIN_ID" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+        group="$MF_CHAIN_ID"
+        [[ "$group" != standalone ]] || group="$stem"
+        seq=$((10#$MF_CHAIN_SEQ))
+        key="$group/$seq"
+        [[ -z "${steps[$key]:-}" ]] || return 1
+        steps["$key"]="$stem"
+        counts["$group"]=$(( ${counts[$group]:-0} + 1 ))
+        if (( seq == 0 )); then
+            printf '%012d\t%s\n' "$((10#$MF_CHECKPOINT_TO))" "$group" >> "$work/order" || return 1
         fi
-
-        if (( remove_cnt > 0 )); then
-            # Delete expired archives in reverse order (incrementals before base full) and protect other jobs' files
-            local i=$((remove_cnt - 1))
-            while (( i >= 0 )); do
-                local victim_tar="${sorted_tars[$i]}"
-                local victim_stem="${victim_tar%.tar}"
-                local enc_mf_name
-                enc_mf_name="$(zb_url_encode_path "${victim_stem}.manifest")"
-
-                # Multi-job safety guard: if remote .manifest is readable and belongs to a different job_id, skip!
-                local skip_other_job=0
-                if [[ -n "$job_id" ]]; then
-                    local mf_head="" remote_jid=""
-                    mf_head="$("$curl_bin" "${curl_base[@]}" --max-time 15 "${base_url}${enc_target_dir}${enc_mf_name}" 2>/dev/null | head -n 25 || true)"
-                    if [[ -n "$mf_head" ]]; then
-                        remote_jid="$(awk -F= '/^job_id=/ { gsub(/\r/, "", $2); print $2; exit }' <<< "$mf_head")"
-                        if [[ -n "$remote_jid" && "$remote_jid" != "$job_id" ]]; then
-                            zb_log "[FTP] Skipping remote archive '${victim_tar}' (belongs to job '${remote_jid}', not '${job_id}')."
-                            skip_other_job=1
-                        fi
-                    fi
-                fi
-
-                if (( skip_other_job == 0 )); then
-                    local del_rc=0
-                    if [[ "$proto" == "sftp" ]]; then
-                        "$curl_bin" "${curl_base[@]}" -Q "rm ${target_dir}${victim_tar}" "${base_url}${enc_target_dir}" >/dev/null 2>&1 || del_rc=$?
-                        "$curl_bin" "${curl_base[@]}" -Q "rm ${target_dir}${victim_stem}.manifest" "${base_url}${enc_target_dir}" >/dev/null 2>&1 || true
-                    else
-                        "$curl_bin" "${curl_base[@]}" -Q "DELE ${target_dir}${victim_tar}" "${base_url}${enc_target_dir}" >/dev/null 2>&1 || del_rc=$?
-                        "$curl_bin" "${curl_base[@]}" -Q "DELE ${target_dir}${victim_stem}.manifest" "${base_url}${enc_target_dir}" >/dev/null 2>&1 || true
-                    fi
-                    if (( del_rc == 0 )); then
-                        zb_log "[FTP] Pruned expired remote archive: ${victim_tar} (retained ${keep} remote)"
-                    else
-                        zb_log "WARNING: [FTP] Failed pruning remote archive '${victim_tar}' (curl exit code=$del_rc)"
-                    fi
-                fi
-                i=$((i - 1))
-            done
-        fi
+    done
+    # Validate every chain before issuing even one delete request.
+    for group in "${!counts[@]}"; do
+        chain_dirs=()
+        for ((i=0; i<counts[$group]; i++)); do
+            key="$group/$i"
+            [[ -n "${steps[$key]:-}" ]] || return 1
+            chain_dirs+=("$work/${steps[$key]}")
+        done
+        zb_validate_chain "${chain_dirs[@]}" || return 1
+    done
+    [[ -s "$work/order" ]] || return 0
+    LC_ALL=C sort "$work/order" > "$work/ordered" || return 1
+    while IFS=$'\t' read -r hash group; do ordered+=("$group"); done < "$work/ordered"
+    local idx verb=DELE ext
+    if [[ -n "$expected" ]]; then
+        zb_read_manifest_meta "$expected/manifest" || return 1
+        group="$MF_CHAIN_ID"
+        [[ "$group" != standalone ]] || group="$expected_stem"
+        [[ "$group" == "${ordered[$((${#ordered[@]} - 1))]}" ]] || return 1
     fi
-
-    rm -f -- "$cfg"
+    [[ "$proto" != sftp ]] || verb=rm
+    for ((idx=0; idx<${#ordered[@]}-keep; idx++)); do
+        group="${ordered[$idx]}"
+        for ((i=counts[$group]-1; i>=0; i--)); do
+            key="$group/$i"
+            stem="${steps[$key]}"
+            for ext in tar manifest; do
+                "$curl_bin" "${curl_base[@]}" -Q "$verb ${target_dir}${stem}.$ext" \
+                    "${base_url}${enc_target_dir}" >/dev/null 2>&1 || return 1
+            done
+        done
+    done
     return 0
-}
+)
 
-# Run a configured job in an isolated subshell so lock FD & tee stdout close cleanly when returning to TUI.
 zb_run_job() (
     local job_id="$1"
     shift || true
@@ -2469,6 +2619,7 @@ Status     : SKIPPED
 Reason     : Another backup or restore process is holding operation.lock"
         return 1
     }
+    zb_begin_run_dir || return 1
     zb_start_run_log "job_${JOB_ID}"
     zb_lower_process_priority
 
@@ -2544,21 +2695,20 @@ Log File   : ${ZB_CURRENT_LOG}"
         return 1
     fi
 
+    if [[ -e "$job_root/.ffi-recovery-$JOB_ID" ]]; then
+        zb_err "Interrupted merge: keep $job_root/.ffi-recovery-$JOB_ID and review before retry"
+        return 1
+    fi
+    if [[ "$PRUNE_TIMING" == before ]]; then
+        zb_log "Retention deferred until the new snapshot has passed integrity checks."
+    fi
     local stamp cp_to final_dir backup_id step_type chain_id chain_seq parent_id cp_from snap_leaf
     stamp="$(date '+%d-%m-%Y')"
     cp_to="$(date +%s)"
 
     local prune_warn_msg=""
     if [[ "$BACKUP_TYPE" == "full" ]]; then
-        if [[ "$PRUNE_TIMING" == "before" ]]; then
-            if ! zb_prune_job_storage "$job_root" "$BACKUP_TYPE" "$KEEP_COUNT" "before" "$JOB_ID"; then
-                zb_notify "error" "Backup Job '$JOB_ID' aborted (pre-prune failed)" "Job Name   : ${JOB_NAME:-$JOB_ID}
-Status     : FAILED
-Reason     : Retention pre-pruning failed in $job_root
-Log File   : ${ZB_CURRENT_LOG}"
-                return 1
-            fi
-        fi
+        # Retention is deferred until the replacement has passed verification.
         step_type="full"
         chain_id="standalone"
         chain_seq="0"
@@ -2569,29 +2719,8 @@ Log File   : ${ZB_CURRENT_LOG}"
         backup_id="full/${snap_leaf}"
         stage_dir="$job_root/.pending.${snap_leaf}.$$"
     else
-        if [[ "$PRUNE_TIMING" == "before" && "$BACKUP_TYPE" == "forever_incremental" ]]; then
-            # FFI merge renumbers remaining chain steps, so it must run BEFORE planning seq/parent_id
-            if ! zb_prune_job_storage "$job_root" "$BACKUP_TYPE" "$KEEP_COUNT" "before" "$JOB_ID"; then
-                zb_notify "error" "Backup Job '$JOB_ID' aborted (FFI pre-merge failed)" "Job Name   : ${JOB_NAME:-$JOB_ID}
-Status     : FAILED
-Reason     : Forever-Forward Incremental merge failed in $job_root
-Log File   : ${ZB_CURRENT_LOG}"
-                return 1
-            fi
-        fi
-        zb_plan_incremental_step "$job_root" "$force_full" "$stamp" "$JOB_ID" "$force_synth_full"
+        zb_plan_incremental_step "$job_root" "$force_full" "$stamp" "$JOB_ID" "$force_synth_full" || return 1
         step_type="$ZB_PLAN_STEP_TYPE"
-        if [[ "$PRUNE_TIMING" == "before" && "$BACKUP_TYPE" != "forever_incremental" ]]; then
-            if [[ "$step_type" == "full" || "$step_type" == "synth_full" ]]; then
-                if ! zb_prune_job_storage "$job_root" "$BACKUP_TYPE" "$KEEP_COUNT" "before" "$JOB_ID"; then
-                    zb_notify "error" "Backup Job '$JOB_ID' aborted (pre-prune failed)" "Job Name   : ${JOB_NAME:-$JOB_ID}
-Status     : FAILED
-Reason     : Retention pre-pruning failed in $job_root
-Log File   : ${ZB_CURRENT_LOG}"
-                    return 1
-                fi
-            fi
-        fi
         zb_check_no_symlinks "$ZB_PLAN_CHAIN_DIR" || return 1
         zb_mkdir_secure "$ZB_PLAN_CHAIN_DIR" || return 1
         [[ ! -L "$ZB_PLAN_CHAIN_DIR" ]] || { zb_err "Chain directory must not be a symlink: $ZB_PLAN_CHAIN_DIR"; return 1; }
@@ -2641,7 +2770,7 @@ Log File   : ${ZB_CURRENT_LOG}"
                 done < <(zb_list_chain_steps "$ZB_PLAN_CHAIN_DIR" "$chain_id")
                 if (( ${#cur_chain_steps[@]} > 0 )); then
                     incr_force_full_file="$(mktemp "$ZB_RUN_DIR/.incr_ff_accs.XXXXXX")"
-                    zb_find_unarchived_chain_accounts "$stage_dir/accounts/active_accounts.txt" "$incr_force_full_file" "${cur_chain_steps[@]}"
+                    zb_find_unarchived_chain_accounts "$stage_dir/accounts/active_accounts.txt" "$incr_force_full_file" "${cur_chain_steps[@]}" || return 1
                 fi
             fi
             if ! zb_export_mailboxes_parallel "$stage_dir" "$step_type" "$cp_from" "$PARALLEL_JOBS" "$incr_force_full_file"; then
@@ -2671,6 +2800,10 @@ Log File   : ${ZB_CURRENT_LOG}"
         return 1
     fi
 
+    if ! zb_verify_snapshot_dir "$stage_dir" || ! zb_check_mailbox_set "$stage_dir" "$step_type" 1; then
+        zb_notify "error" "Backup integrity check failed" "Job $JOB_ID: staging data incomplete, retention skipped"
+        return 1
+    fi
     if ! mv -- "$stage_dir" "$final_dir"; then
         zb_err "Failed committing staging snapshot to $final_dir" || true
         zb_notify "error" "Job '${JOB_NAME:-$JOB_ID}' (${display_mode}) FAILED" \
@@ -2684,7 +2817,9 @@ Log File   : ${ZB_CURRENT_LOG}"
     stage_dir="" # committed; prevent cleanup_job_run from deleting
 
     ZB_FFI_LAST_FINAL_DIR="$final_dir"
-    if ! zb_prune_job_storage "$job_root" "$BACKUP_TYPE" "$KEEP_COUNT" "after" "$JOB_ID"; then
+    if (( ZB_MBOX_PARTIAL_FAIL_COUNT > 0 )); then
+        prune_warn_msg="Partial snapshot: previous recovery points retained"
+    elif ! zb_prune_job_storage "$job_root" "$BACKUP_TYPE" "$KEEP_COUNT" "after" "$JOB_ID"; then
         prune_warn_msg="Retention post-pruning reported an error (backup itself succeeded)"
         zb_log "WARNING: $prune_warn_msg"
     fi
@@ -2706,24 +2841,29 @@ Log File   : ${ZB_CURRENT_LOG}"
         notify_tag="warn"
     fi
     local job_ftp_enabled="${FTP_UPLOAD:-no}"
-    if [[ "$job_ftp_enabled" == "yes" ]]; then
+    if [[ "$job_ftp_enabled" == "yes" && -z "$prune_warn_msg" ]]; then
         local chain_sub=""
         if [[ "$BACKUP_TYPE" == "incremental" || "$BACKUP_TYPE" == "forever_incremental" || "$BACKUP_TYPE" == "synthetic_full" ]]; then
             chain_sub="${chain_id}"
         fi
-        # FFI remote integrity: when local FFI rolled forward its base full, also upload the new
-        # rolled-forward full-*.tar so remote chains stay self-contained and prunable by FTP_KEEP_COUNT.
-        local ffi_base_up_ok=1
-        if [[ "$BACKUP_TYPE" == "forever_incremental" && -n "${ZB_FFI_MERGED_NEW_BASE:-}" && -d "$ZB_FFI_MERGED_NEW_BASE" && "$ZB_FFI_MERGED_NEW_BASE" != "$final_dir" ]]; then
-            zb_log "FFI rolled-forward base full detected; uploading updated base full (${ZB_FFI_MERGED_NEW_BASE##*/}) to remote storage..."
-            if ! zb_upload_snapshot "$ZB_FFI_MERGED_NEW_BASE" "$JOB_ID" "full" "$chain_sub" || [[ "$TRANSFER_STATUS" != "ok" ]]; then
-                ffi_base_up_ok=0
-            fi
+        local ffi_base_up_ok=1 remote_step
+        if [[ -n "${ZB_FFI_MERGED_NEW_BASE:-}" ]]; then
+            chain_sub="$MF_CHAIN_ID"
+            while IFS= read -r remote_step; do
+                [[ -n "$remote_step" && "$remote_step" != "$final_dir" ]] || continue
+                if ! zb_upload_snapshot "$remote_step" "$JOB_ID" incr "$chain_sub"; then
+                    ffi_base_up_ok=0
+                    break
+                fi
+            done < <(zb_list_chain_steps "$ZB_FFI_MERGED_NEW_BASE" "$chain_sub")
         fi
         if (( ffi_base_up_ok == 1 )) && zb_upload_snapshot "$final_dir" "$JOB_ID" "$step_type" "$chain_sub" && [[ "$TRANSFER_STATUS" == "ok" ]]; then
             local ftp_keep="${FTP_KEEP_COUNT:-7}"
-            zb_prune_remote_storage "$JOB_ID" "$BACKUP_TYPE" "$chain_sub" "$ftp_keep" || true
-            ftp_line="Remote Storage : OK [${FTP_PROTOCOL^^} ${FTP_HOST}:${TRANSFER_PORT:-$FTP_PORT} | in ${TRANSFER_DURATION}s | Retained: ${ftp_keep} remote]"
+            ftp_line="Remote Storage : OK [${FTP_PROTOCOL^^} ${FTP_HOST}:${TRANSFER_PORT:-$FTP_PORT} | in ${TRANSFER_DURATION}s | retention target: ${ftp_keep}]"
+            if ! zb_prune_remote_storage "$JOB_ID" "$BACKUP_TYPE" "$chain_sub" "$ftp_keep" "$final_dir"; then
+                prune_warn_msg="Remote retention incomplete. Check remote inventory and ownership."
+                notify_tag=warn
+            fi
         else
             local safe_err="${TRANSFER_ERROR//:\/\//: }"
             ftp_line="Remote Storage : FAILED [${FTP_PROTOCOL^^} ${FTP_HOST}:${TRANSFER_PORT:-$FTP_PORT} | Error: ${safe_err}]"
@@ -2762,9 +2902,13 @@ Log File   : ${ZB_CURRENT_LOG}"
 Backup Mode    : ${display_mode}
 Accounts       : ${MF_ACCOUNTS_COUNT} (new/changed: ${MF_ARCHIVES_COUNT}, unchanged: ${MF_EMPTY_DELTA_COUNT})"
     if (( ZB_MBOX_PARTIAL_FAIL_COUNT > 0 )); then
+        local retry_msg="Failed accounts will be exported in full on the next run"
+        if [[ "$BACKUP_TYPE" == forever_incremental || "$BACKUP_TYPE" == synthetic_full ]]; then
+            retry_msg="Merge blocked. Check capacity and schedule --force-full."
+        fi
         notify_body="${notify_body}
 Failed Accounts: ${ZB_MBOX_PARTIAL_FAIL_COUNT} (${ZB_MBOX_PARTIAL_FAIL_LIST})
-Self-Healing   : Failed account(s) will automatically export Full on next run"
+Recovery       : $retry_msg"
     fi
     if [[ -n "$prune_warn_msg" ]]; then
         notify_body="${notify_body}
@@ -2784,6 +2928,12 @@ Log File       : ${ZB_CURRENT_LOG}"
 ${ftp_line}"
     fi
 
+    if [[ "$job_ftp_enabled" == yes && -z "$ftp_line" ]]; then
+        zb_log "Remote upload skipped: $prune_warn_msg"
+    fi
+    local result="$notify_tag"
+    (( ZB_MBOX_PARTIAL_FAIL_COUNT == 0 )) || result=PARTIAL
+    zb_log "RESULT=$result elapsed_total=$(( $(date +%s) - start_epoch ))s remote_failed=$ftp_failed"
     zb_notify "$notify_tag" "$notify_title" "$notify_body"
     return 0
 )
@@ -2802,6 +2952,7 @@ zb_run_adhoc_users() (
     base_dir="$(zb_normalize_dir_input "$base_dir")"
     local stage_dir=""
     zb_acquire_lock || return 1
+    zb_begin_run_dir || return 1
     zb_start_run_log "adhoc_user"
     zb_lower_process_priority
 
@@ -2888,7 +3039,8 @@ Log File   : ${ZB_CURRENT_LOG}"
     fi
     zb_write_manifest "$stage_dir" "$backup_id" "account" "full" "standalone" "0" "none" "0" "$cp_to" || return 1
 
-    mv -- "$stage_dir" "$final_dir"
+    zb_verify_snapshot_dir "$stage_dir" && zb_check_mailbox_set "$stage_dir" full 1 || return 1
+    mv -- "$stage_dir" "$final_dir" || return 1
     stage_dir=""
     zb_read_manifest_meta "$final_dir/manifest" || true
     local human_sz
@@ -2901,7 +3053,7 @@ Log File   : ${ZB_CURRENT_LOG}"
         notify_tag="warn"
     fi
     FTP_UPLOAD="${FTP_ENABLED:-no}"
-    if [[ "${FTP_ENABLED:-no}" == "yes" ]]; then
+    if [[ "${FTP_ENABLED:-no}" == "yes" && "$ZB_MBOX_PARTIAL_FAIL_COUNT" == 0 ]]; then
         if zb_upload_snapshot "$final_dir" "account" "full" && [[ "$TRANSFER_STATUS" == "ok" ]]; then
             ftp_line="Remote Storage : OK [${FTP_PROTOCOL^^} ${FTP_HOST}:${TRANSFER_PORT:-$FTP_PORT} | in ${TRANSFER_DURATION}s]"
         else
@@ -2942,7 +3094,7 @@ ${ftp_line}"
 
 # Scan and optionally remove leftover `.pending.*` directories when no backup lock is active
 zb_clean_pending_dirs() (
-    local scan_dir="${1:-}"
+    local scan_dir="${1:-}" preview="${2:-0}"
     zb_load_settings || return 1
     if [[ -n "$scan_dir" ]]; then
         scan_dir="$(zb_normalize_dir_input "$scan_dir")"
@@ -2973,8 +3125,19 @@ zb_clean_pending_dirs() (
         zb_check_no_symlinks "$r" || continue
         while IFS= read -r -d '' p; do
             [[ -d "$p" && ! -L "$p" ]] || continue
+            case "${p##*/}" in
+                .pending.old_base.*|.pending.merge_ffi.*) zb_warn "Preserving recovery data: $p"; continue ;;
+            esac
+            if [[ -f "$p/manifest" || ! "${p##*/}" =~ ^\.pending\.((full-|[0-9]+-incremental-|backup-)[A-Za-z0-9_+@.-]+\.)?[0-9]+$ ]]; then
+                zb_warn "Preserving unclassified staging data: $p"
+                continue
+            fi
+            if [[ "$preview" == 1 ]]; then
+                zb_info "Would remove incomplete staging directory: $p"
+                continue
+            fi
             zb_info "Removing incomplete staging directory: $p"
-            rm -rf -- "$p"
+            rm -rf -- "$p" || return 1
             count=$((count + 1))
         done < <(find "$r" -maxdepth 4 -type d -name '.pending.*' -prune -print0 2>/dev/null)
     done

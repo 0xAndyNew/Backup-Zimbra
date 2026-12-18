@@ -379,7 +379,7 @@ zb_update_acquire_op_lock() {
     [[ -f "$ZB_LOCK_FILE" && ! -L "$ZB_LOCK_FILE" && ! -p "$ZB_LOCK_FILE" ]] || { zb_err "Invalid lock file: $ZB_LOCK_FILE"; return 1; }
     exec 9<"$ZB_LOCK_FILE" || { zb_err "Cannot open lock file: $ZB_LOCK_FILE"; return 1; }
     if ! flock -n 9; then
-        exec 9>&- 2>/dev/null || true
+        exec 9>&-
         zb_err "Another backup or restore operation is currently running (${ZB_LOCK_FILE} is locked). Wait for it to finish before updating."
         return 1
     fi

@@ -38,12 +38,13 @@ jobs:
 
       - name: Syntax & Lint Checks
         run: |
-          bash -n zimbra-backup bin/zimbra-backup lib/*.sh tests/run_tests.sh
-          sh -n packaging/preinstall.sh packaging/preremove.sh packaging/postremove.sh
+          for f in zimbra-backup bin/zimbra-backup lib/*.sh tests/*.sh; do bash -n "$f" || exit 1; done
+          for f in packaging/*.sh; do sh -n "$f" || exit 1; done
           python3 -m py_compile packaging/build_deb.py packaging/build_rpm.py packaging/publish_release.py
 
       - name: Run Automated Test Suite
         run: |
+          bash tests/recovery.sh
           bash tests/run_tests.sh
 
   test-rhel-family:
@@ -72,18 +73,20 @@ jobs:
 
       - name: Syntax & Automated Test Suite
         run: |
-          bash -n zimbra-backup bin/zimbra-backup lib/*.sh tests/run_tests.sh
-          sh -n packaging/preinstall.sh packaging/preremove.sh packaging/postremove.sh
+          for f in zimbra-backup bin/zimbra-backup lib/*.sh tests/*.sh; do bash -n "$f" || exit 1; done
+          for f in packaging/*.sh; do sh -n "$f" || exit 1; done
+          bash tests/recovery.sh
           bash tests/run_tests.sh
 
       - name: Build & Verify RPM Package on Native RPM
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           python3 packaging/build_rpm.py
-          rpm -qpi zimbra-backup-*.noarch.rpm
-          rpm -qpl zimbra-backup-*.noarch.rpm
-          rpm -qpR zimbra-backup-*.noarch.rpm
-          rpm -qp --scripts zimbra-backup-*.noarch.rpm
+          rpm_file="$(PYTHONPATH=packaging python3 -B -c 'from build_rpm import RPM_FILENAME; print(RPM_FILENAME)')"
+          rpm -qpi "$rpm_file"
+          rpm -qpl "$rpm_file"
+          rpm -qpR "$rpm_file"
+          rpm -qp --scripts "$rpm_file"
 
   build-packages:
     name: Build & Verify .deb and .rpm Packages
@@ -105,9 +108,27 @@ jobs:
         run: |
           python3 packaging/build_deb.py
           python3 packaging/build_rpm.py
-          ls -lh *.rpm *.deb
-          dpkg-deb -I *.deb
-          dpkg-deb -c *.deb
-          sudo dpkg -i zimbra-backup_*.deb
+          deb_file="$(PYTHONPATH=packaging python3 -B -c 'from build_deb import DEB_FILENAME; print(DEB_FILENAME)')"
+          rpm_file="$(PYTHONPATH=packaging python3 -B -c 'from build_rpm import RPM_FILENAME; print(RPM_FILENAME)')"
+          ls -lh -- "$rpm_file" "$deb_file"
+          dpkg-deb -I "$deb_file"
+          dpkg-deb -c "$deb_file"
+          if ! getent passwd zimbra >/dev/null; then
+            sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin zimbra
+          fi
+          sudo dpkg -i "$deb_file"
           zimbra-backup --version
           sudo dpkg -P zimbra-backup
+          mkdir -p dist
+          cp -- "$deb_file" "$rpm_file" dist/
+          (cd dist && sha256sum "$deb_file" "$rpm_file" > SHA256SUMS)
+
+      - name: Upload Validated Packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: zimbra-backup-packages
+          path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/SHA256SUMS
+          if-no-files-found: error
