@@ -63,7 +63,22 @@ Trên Zimbra test có 4 CPU, khoảng 16 GiB RAM, chạy Full với 4 hộp thư
 | 2 | 20,983 / 19,222 / 31,966 | 20,983 |
 | 4 | 17,497 / 20,512 / 31,056 | 20,512 |
 
-Các lượt cuối có ca kiểm tra khác bắt đầu trên lab. Kết quả chỉ dùng để xác nhận 1–4 worker chạy được với bộ mẫu và đánh giá độ dao động. Cần lặp lại ở tải đại diện, với ổ lưu backup riêng và số liệu độ trễ I/O, JVM, hàng đợi thư và RPO/RTO trước khi thay đổi cấu hình production.
+Các lượt cuối có ca kiểm tra khác bắt đầu trên lab. Kết quả chỉ dùng để xác nhận 1–4 worker chạy được với bộ mẫu và đánh giá độ dao động.
+
+Đo mở rộng trên gói **`0.3.39-1`** với **30 tài khoản `.test`** (5 hộp thư trống, 15 hộp thư vừa ~2 MiB, 10 hộp thư lớn ~8 MiB; tổng **150,6 MiB** thư gốc / **85 thư** kèm đính kèm nhị phân, 1 nhóm phân phối 30 thành viên và 2 bí danh) chạy giữa VM nguồn `.128` → FileZilla FTP `192.168.149.1:21` → VM DR `.129` (`dist/live-scale30-20261219/scale30.log`, `scale30-e2e.log`):
+
+| Tác vụ (30 tài khoản · 150,6 MiB gốc · 85 thư) | Cấu hình | Thời gian | Dung lượng / Ghi chú |
+|---|---|---:|---|
+| Full Backup trên `.128` | 1 worker (local) | 38 giây | 116 MiB · RAM dùng ~3,34 GiB · load 2,87 |
+| Full Backup trên `.128` | 2 worker (local) | 29 giây | 116 MiB · RAM dùng ~3,32 GiB · load 2,73 |
+| Full Backup + FTP trên `.128` | 4 worker + FTP | 28–30 giây | 115,59 MiB stream lên FileZilla FTP mất **1–2 giây** |
+| Incremental + FTP trên `.128` | 4 worker + FTP | 27–28 giây | 121 MiB (25 `.tgz` trong cửa sổ chồng 300s + 5 `.empty` HTTP 204) · Mail queue trống |
+| Tải chuỗi 2 bước từ FTP trên `.129` | 30 tài khoản | 2–3 giây | 237 MiB đã giải nén staging |
+| Xác minh SHA-256 trên `.129` | 2 bước (30 TK) | 3–4 giây | `Verification PASSED (2 step(s) verified)` |
+| Batch DR Restore toàn miền trên `.129` | `--only all --yes` | 136–140 giây | Tạo mới miền, 30 TK, 30 thành viên DL, 2 bí danh · load 2,33 |
+| Đọc lại & đối chiếu toàn bộ trên `.129` | 4 worker + Python | 41 giây | **30/30 tài khoản**, **85/85 thư**, **100% SHA-256 tệp đính kèm khớp**, 30/30 thành viên DL, 2/2 bí danh (`SCALE30_EXIT=0`) |
+
+Cần lặp lại ở tải đại diện production (với ổ lưu backup riêng và số liệu độ trễ I/O, JVM, hàng đợi thư và RPO/RTO đã duyệt) trước khi thay đổi cấu hình production.
 
 ### Điều kiện còn thiếu
 
@@ -71,7 +86,7 @@ Các lượt cuối có ca kiểm tra khác bắt đầu trên lab. Kết quả 
 - Diễn tập DR đơn nút trên bộ dữ liệu mẫu (~6 MiB) giữa hai VM cùng host VMware đã đạt đủ ba chế độ (`Full + Incremental`, `FFI`, `Synthetic Full`), ca từ chối bản sao hỏng, diễn tập đầu-cuối qua FTP FileZilla + Telegram và chế độ khôi phục ghi đè `--mode reset` trên đúng gói `0.3.39-1`; vẫn cần kiểm chứng khôi phục ở quy mô/RPO/RTO đại diện production và tình huống nhiều nút trong môi trường DR riêng (nếu hệ thống production có nhiều nút). Phiên bản `0.3.39-1` (commit `09dc4cb`) đã xanh toàn bộ 5/5 job CI và sẵn sàng phát hành GitHub Release `v0.3.39`.
 - Production cần thống kê quy mô và tải, ngưỡng vận hành, RPO/RTO, dung lượng dự phòng và cửa sổ chạy. Chưa có dữ liệu đó để xác nhận giới hạn tải, thí điểm hoặc kết luận sẵn sàng triển khai. Các lượt test dùng miền và kho tách biệt. Dịch vụ kiểm tra chính tả đã báo dừng trong baseline lab. LDAP, mailbox, MTA chạy và các ca đo trước/sau xác nhận trạng thái dịch vụ và cron.
 
-Hồ sơ cục bộ nằm dưới `dist/live-acceptance-20261219/`, `dist/live-scale-20261219/`, `dist/live-sfb-20261219/`, `dist/live-ffi-fixed-20261219/`, `dist/live-ldap-20261219/`, `dist/live-sftp-retest-20261219/`, `dist/live-smtp-20261219/`, `dist/live-ftp-20261219/`, `dist/live-telegram-20261219/` và `dist/release-0.3.39-1/`. Các nhật ký thô và gói kiểm thử được giữ ngoài Git.
+Hồ sơ cục bộ nằm dưới `dist/live-acceptance-20261219/`, `dist/live-scale-20261219/`, `dist/live-scale30-20261219/`, `dist/live-sfb-20261219/`, `dist/live-ffi-fixed-20261219/`, `dist/live-ldap-20261219/`, `dist/live-sftp-retest-20261219/`, `dist/live-smtp-20261219/`, `dist/live-ftp-20261219/`, `dist/live-telegram-20261219/` và `dist/release-0.3.39-1/`. Các nhật ký thô và gói kiểm thử được giữ ngoài Git.
 
 ## Mốc trước khi kết nối lại lab
 
