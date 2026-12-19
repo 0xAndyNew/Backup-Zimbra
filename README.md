@@ -1,4 +1,4 @@
-# Zimbra Backup & Restore (`zimbra-backup` v0.3.39)
+# Zimbra Backup & Restore (`zimbra-backup` v0.3.40)
 
 [![Release](https://img.shields.io/github/v/release/0xAndyNew/Backup-Zimbra?color=brightgreen&label=Release)](https://github.com/0xAndyNew/Backup-Zimbra/releases)
 [![CI](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAndyNew/Backup-Zimbra/actions/workflows/ci.yml)
@@ -31,13 +31,13 @@ Bộ công cụ đóng gói `.rpm` và `.deb` hợp nhất chuyên nghiệp dàn
 
 ### 1. Trên RHEL / CentOS / Rocky Linux / AlmaLinux (7, 8, 9):
 ```bash
-curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.39/zimbra-backup-0.3.39-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
+curl -fSL -o /tmp/zb.rpm https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.40/zimbra-backup-0.3.40-1.noarch.rpm && sudo rpm -Uvh /tmp/zb.rpm && rm -f /tmp/zb.rpm
 ```
 *(Cài đặt trực tiếp gói đơn qua `rpm -Uvh`, hoàn toàn không động tới repo hệ điều hành hay bất kỳ lệnh cập nhật hệ thống nào).*
 
 ### 2. Trên Ubuntu 18.04 / 20.04 / 22.04 LTS (Debian):
 ```bash
-curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.39/zimbra-backup_0.3.39-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
+curl -fSL -o /tmp/zb.deb https://github.com/0xAndyNew/Backup-Zimbra/releases/download/v0.3.40/zimbra-backup_0.3.40-1_all.deb && sudo dpkg -i /tmp/zb.deb && rm -f /tmp/zb.deb
 ```
 *(Tuyệt đối không chạy `apt update` hay cập nhật hệ điều hành trên máy chủ Zimbra; từ v0.3.18 gói DEB chỉ phụ thuộc `mawk | gawk` có sẵn mặc định trên Ubuntu nên `dpkg -i` cài thành công ngay không cần `apt`).*
 
@@ -74,7 +74,7 @@ sudo dpkg -P zimbra-backup
 
 ```text
 ============================================================
-  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.39) - mail.domain.com
+  ZIMBRA BACKUP & RESTORE MANAGER (v0.3.40) - mail.domain.com
   >> MAIN MENU
 ============================================================
   Job Storage : /home/backup (mount: no) | Jobs: 2 | Custom Restore: (not set)
@@ -98,7 +98,7 @@ Select [0-10]:
 
 ## 📊 Bảng so sánh tính năng vượt trội
 
-| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.39 |
+| Tính năng cốt lõi | Script rời thông thường | Zimbra Network Edition ($$$) | `zimbra-backup` v0.3.40 |
 |---|:---:|:---:|:---:|
 | **Chi phí bản quyền** | Miễn phí | Rất đắt đỏ theo năm | **100% Miễn phí & Open Source (MIT)** |
 | **Gói cài đặt chuẩn OS** | ❌ Không có (file rời) | Có | **✅ Đầy đủ gói RPM & DEB** |
@@ -120,7 +120,7 @@ Select [0-10]:
 
 ---
 
-## 🌟 Điểm nổi bật trong phiên bản v0.3.39
+## 🌟 Điểm nổi bật trong phiên bản v0.3.40
 
 1. **Menu 4 (Restore from Disk) & Menu 5 (Restore from FTP / SFTP — 4 Bước Trực Quan: Kết nối -> Duyệt Thư Mục -> Quét File -> Chọn Thư Mục Lưu & Restore)**:
    - **Restore from Disk (`Menu 4`)**: Bỏ menu cấu hình phụ rườm rà — chọn thẳng thư mục bất kỳ trên ổ đĩa/NAS/USB, quét danh sách snapshot (bao gồm cả backup 1 account) rồi chọn **Restore Full** hoặc **chọn đúng Account(s)** cần khôi phục (hỗ trợ lọc từ khóa & chọn dải số `1-3`).

@@ -312,8 +312,8 @@ echo 'PASS H: doctor reports unreadable cron, restore menu checks permissions an
                 --list-only)
                     case "$url" in
                         */fixture/) printf 'incremental\n' ;;
-                        */fixture/incremental/) printf '%s\n' "$remote_namespace" ;;
-                        */fixture/incremental/"$remote_namespace"/|*/fixture/full/zb-*/) ls -1 "$remote" ;;
+                        */fixture/full/) [[ "$BACKUP_TYPE" == full ]] && ls -1 "$remote" || return 78 ;;
+                        */fixture/incremental/) [[ "$BACKUP_TYPE" == incremental ]] && ls -1 "$remote" || return 78 ;;
                         *) return 78 ;;
                     esac
                     return 0
@@ -329,25 +329,23 @@ echo 'PASS H: doctor reports unreadable cron, restore menu checks permissions an
         elif [[ -n "$dst" ]]; then cp "$remote/$name" "$dst"
         else return 1; fi
     }
-    [[ "$(zb_remote_namespace demo)" != "$(zb_remote_namespace other)" ]] || fail "shared remote namespace"
-    remote_namespace="$(zb_remote_namespace demo)"
     newer="$work/store/full-03-01-2026"
     snapshot "$newer" full/new demo full standalone 0 none 0 3000
     zb_upload_snapshot "$a" demo full >/dev/null
     zb_upload_snapshot "$newer" demo full >/dev/null
-    sidecars=("$remote"/full-01-*.manifest)
-    mv "${sidecars[0]}" "$work/hidden"
+    [[ -f "$remote/full-01-01-2026.tar" && -f "$remote/full-01-01-2026.manifest" ]] || fail "missing clean full-01-01-2026 archive"
+    mv "$remote/full-01-01-2026.manifest" "$work/hidden"
     reject zb_prune_remote_storage demo full '' 1
     [[ ! -s "$work/deletes" ]] || fail "deleted files without a manifest"
-    mv "$work/hidden" "${sidecars[0]}"
-    reject zb_prune_remote_storage other full '' 1
+    mv "$work/hidden" "$remote/full-01-01-2026.manifest"
+    zb_prune_remote_storage other full '' 1
     [[ ! -s "$work/deletes" ]] || fail "removed another job"
     reject zb_prune_remote_storage demo full '' 1 "$a"
     reject zb_prune_remote_storage demo full '' 1 "$b"
     [[ ! -s "$deletion_log" ]] || fail "deleted before new upload visible"
     zb_prune_remote_storage demo full '' 1 "$newer"
     [[ "$(wc -l < "$work/deletes")" == 2 ]] || fail "wrong remote deletion count"
-    grep -q 'full-01-01-2026.*\.tar' "$work/deletes" || fail "wrong retention order"
+    grep -q 'full-01-01-2026\.tar' "$work/deletes" || fail "wrong retention order"
     if grep -q 'full-03-01-2026' "$work/deletes"; then fail "removed latest snapshot"; fi
     BACKUP_TYPE=incremental
     remote="$work/remote-incremental"
@@ -357,10 +355,9 @@ echo 'PASS H: doctor reports unreadable cron, restore menu checks permissions an
     [[ -z "$(ls -A "$remote")" ]] || fail "published a delta without a base"
     zb_upload_snapshot "$c" demo full chain >/dev/null
     zb_upload_snapshot "$d" demo incr chain >/dev/null
-    sidecars=("$remote"/full-*.manifest)
-    mv "${sidecars[0]}" "$work/hidden"
+    mv "$remote/full-01-01-2026.manifest" "$work/hidden"
     reject zb_upload_snapshot "$e" demo incr chain
-    mv "$work/hidden" "${sidecars[0]}"
+    mv "$work/hidden" "$remote/full-01-01-2026.manifest"
     zb_upload_snapshot "$e" demo incr chain >/dev/null
     zb_prune_remote_storage demo incremental chain 1 "$e"
     [[ "$(wc -l < "$deletion_log")" == 2 ]] || fail "pruned part of live chain"
@@ -373,7 +370,7 @@ echo 'PASS H: doctor reports unreadable cron, restore menu checks permissions an
     [[ "${#ZB_FTP_NAMES[@]}" == 3 ]] || fail "missing published archives"
     idx=""
     for k in "${!ZB_FTP_NAMES[@]}"; do
-        if [[ "${ZB_FTP_NAMES[$k]}" == 002-incremental-* ]]; then idx="$k"; fi
+        if [[ "${ZB_FTP_NAMES[$k]}" == 002-incremental-03-01-2026.tar ]]; then idx="$k"; fi
     done
     [[ -n "$idx" ]] || fail "missing published delta"
     zb_ftp_resolve_remote_chain "$idx" "${conn[@]}"
@@ -381,19 +378,12 @@ echo 'PASS H: doctor reports unreadable cron, restore menu checks permissions an
     zb_ftp_download_restore_stage "$work/download" "${conn[@]}" >/dev/null
     zb_resolve_restore_chain "$ZB_FTP_STAGE_TARGET_SNAP"
     zb_validate_sources "${ZB_RESTORE_CHAIN_DIRS[@]}"
-    sidecars=("$remote"/002-*.manifest)
-    printf '\n' >> "${sidecars[0]}"
+    # Legacy hashed .tar without .manifest sidecar must still remain hidden
+    cp "$remote/002-incremental-03-01-2026.tar" "$remote/full-09-01-2026-zb-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tar"
     zb_ftp_discover_backups "${conn[@]}"
-    for k in "${!ZB_FTP_NAMES[@]}"; do
-        if [[ "${ZB_FTP_NAMES[$k]}" == 002-incremental-* ]]; then
-            reject zb_ftp_resolve_remote_chain "$k" "${conn[@]}"
-        fi
-    done
-    rm -- "${sidecars[0]}"
-    zb_ftp_discover_backups "${conn[@]}"
-    [[ "${#ZB_FTP_NAMES[@]}" == 2 ]] || fail "unpublished TAR appeared in restore catalog"
+    [[ "${#ZB_FTP_NAMES[@]}" == 3 ]] || fail "unpublished legacy hashed TAR appeared in restore catalog"
 )
-echo 'PASS F: namespace, missing sidecar, ownership, retention and three-step restore'
+echo 'PASS F: clean remote layout, missing sidecar, job ownership, retention and three-step restore'
 
 # Detect accounts that still need a Full without losing the latest failure list.
 (

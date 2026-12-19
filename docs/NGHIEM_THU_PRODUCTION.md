@@ -1,6 +1,6 @@
 # Checklist nghiệm thu Backup-Zimbra Production
 
-Cập nhật: **19/12/2026 (UTC+7)** · Bản phát hành **`v0.3.39`** (`0.3.39-1`, đã công bố tại [GitHub Release v0.3.39](https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.39)).
+Cập nhật: **19/12/2026 (UTC+7)** · Bản phát hành **`v0.3.40`** (`0.3.40-1`, [GitHub Release v0.3.40](https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.40)).
 
 Tài liệu theo dõi [kế hoạch hoàn tất production](../KE_HOACH_HOAN_TAT_PRODUCTION_QUY_MO_LON.md). Chưa phê duyệt triển khai production. Không lưu thông tin đăng nhập, địa chỉ mailbox thật hoặc nội dung thư thật trong hồ sơ.
 
@@ -39,7 +39,14 @@ Cả hai lượt diễn tập đều kết thúc sạch (`DR_EXIT=0` ở lượt
 - **GitHub Actions CI cho commit `09dc4cb` (`0.3.39-1`) đã đạt 5/5 job:** `Ubuntu 22.04 (mawk + Bash 5.1)`, `Ubuntu 24.04 (mawk + Bash 5.2)`, `Rocky Linux 8 (Bash 4.4 + gawk + RPM)`, `Rocky Linux 9 (Bash 5.1 + gawk + RPM)` và `Build & Verify .deb and .rpm Packages` (bao gồm cài đặt và gỡ sạch native `dpkg -i`/`dpkg -P`).
 - DEB và RPM thử được xác minh nội dung và checksum, lưu riêng trong `dist/scale-candidate-20261219/`. DEB đã cài, cài lại đè cùng phiên bản, giữ tệp job và gỡ sạch trong môi trường Linux cô lập. RPM đã đọc metadata, danh sách tệp và script với trình RPM gốc. Đây là gói kiểm thử có metadata `0.3.38-1`, phân biệt với gói CI cũ bằng hash. Chưa tạo bản phát hành mới.
 
-- Đã chốt mã sửa lên phiên bản **`0.3.39-1`** (gồm sửa thứ tự `.meta` cho Synthetic Full/FFI, tối ưu lọc tài khoản Full hàng loạt và cơ chế `zb_curl_retry_transient` cho lỗi `curl 28` / FTP `421` mà không che lỗi TLS `64`), build lại và xác minh toàn vẹn cả hai gói DEB/RPM bằng `packaging/verify_release.py` và `dpkg-deb`, lưu tại `dist/release-0.3.39-1/`.
+- **Bản phát hành `0.3.40-1` (gọn tên file & cấu trúc thư mục FTP/SFTP):** khôi phục tên tệp ngắn gọn không hậu tố hash (`full-DD-MM-YYYY.tar` + `.manifest`, `001-incremental-DD-MM-YYYY.tar` + `.manifest`) lưu thẳng vào `/full/`, `/incremental/`, `/account/` (bỏ thư mục con `zb-<hash>`), vẫn giữ nguyên cô lập retention theo `job_id` + `host` trong `.manifest` và tương thích ngược đọc/khôi phục các tệp `-zb-<sha256>` cũ. Đã xác minh đạt `457/457` ca, `12/12` hồi quy A–L (`mawk`/`gawk`), `15/15` ca FTP FileZilla thật và kiểm tra toàn vẹn gói bằng `packaging/verify_release.py` (`dist/release-0.3.40-1/`).
+
+| Gói phát hành `0.3.40-1` | Kích thước (byte) | SHA-256 |
+|---|---:|---|
+| `zimbra-backup_0.3.40-1_all.deb` | 129998 | `7512072c6dfce8478be79693cc24ed37268a5b9e1e436481fbfa66e38b30dc55` |
+| `zimbra-backup-0.3.40-1.noarch.rpm` | 137539 | `dd8abe8cb1ddd249027292763ad4d86dbe3cd97ca25ffa0c3582e86aeed4964c` |
+
+- Đã chốt mã sửa trước đó ở bản **`0.3.39-1`** (sửa thứ tự `.meta` cho Synthetic Full/FFI, tối ưu lọc tài khoản Full hàng loạt và cơ chế `zb_curl_retry_transient` cho lỗi `curl 28` / FTP `421` mà không che lỗi TLS `64`), build lại và xác minh toàn vẹn cả hai gói DEB/RPM bằng `packaging/verify_release.py` và `dpkg-deb`, lưu tại `dist/release-0.3.39-1/`.
 
 | Gói ứng viên `0.3.39-1` | Kích thước (byte) | SHA-256 |
 |---|---:|---|

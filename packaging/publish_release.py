@@ -11,7 +11,7 @@ import urllib.request
 
 def get_pkg_meta() -> tuple[str, str]:
     """Read ZB_VERSION and ZB_PKG_RELEASE from lib/common.sh."""
-    version = "0.3.39"
+    version = "0.3.40"
     pkg_release = "1"
     common_path = os.path.join(os.path.dirname(__file__), "..", "lib", "common.sh")
     with open(common_path, "r", encoding="utf-8") as f:
@@ -95,6 +95,9 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **Clean, Human-Readable FTP/SFTP Archive Naming & Flat Folder Layout**:
+  - Uploads directly into `/<remote_dir>/full/`, `/<remote_dir>/incremental/`, and `/<remote_dir>/account/` using clean filenames (`full-DD-MM-YYYY.tar` + `.manifest`, `001-incremental-DD-MM-YYYY.tar` + `.manifest`) without long `-zb-<64-char-sha256>` filename suffixes or extra `zb-<hash>` subfolders.
+  - Preserves strict per-job and per-host remote retention isolation by verifying `job_id` and `host` in each `.manifest` sidecar (skipping snapshots owned by other jobs/hosts untouched) while remaining 100% backward compatible when discovering or restoring legacy hashed archives.
 - **Synthetic Full & FFI Archive Ordering Fix (`zb_pack_mailbox_dir`)**:
   - Orders every `.meta` entry immediately before its paired data entry when repacking mailbox TGZ archives for **Synthetic Full** and **Forever Forward Incremental (FFI)** merges, matching Zimbra `ArchiveFormatter` requirements (fixes partial restores where filesystem-ordered tarballs dropped messages despite valid checksums).
   - Omits redundant physical directory entries when metadata entries are present, fails closed on unpaired data files or `.err` artifacts, and preserves valid empty archives for empty mailboxes across both Ubuntu `mawk` and RHEL/Rocky `gawk`.

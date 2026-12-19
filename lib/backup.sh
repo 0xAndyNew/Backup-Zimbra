@@ -2188,7 +2188,7 @@ zb_remote_namespace() {
 # Require the exact archive and sidecar names of every prerequisite without
 # downloading old archives or silently uploading a new Full.
 zb_remote_has_parents() (
-    local snap="$1" url="$2" client="$3" listing line dir leaf hash stem
+    local snap="$1" url="$2" client="$3" listing line dir leaf hash stem legacy_stem
     shift 3
     zb_read_manifest_meta "$snap/manifest" || return 1
     [[ "$MF_BACKUP_TYPE" == incr ]] || return 0
@@ -2197,7 +2197,7 @@ zb_remote_has_parents() (
     listing="$(zb_curl_retry_transient "$client" "$@" --max-time 120 --list-only "$url" 2>/dev/null)" || return 1
     while IFS= read -r line; do
         line="${line%$'\r'}"
-        [[ "$line" =~ ^[a-zA-Z0-9._+-]+-zb-[a-f0-9]{64}\.(tar|manifest)$ ]] || continue
+        [[ "$line" =~ ^[a-zA-Z0-9._+-]+\.(tar|manifest)$ ]] || continue
         present["$line"]=1
     done <<< "$listing"
     while IFS= read -r dir; do
@@ -2207,9 +2207,13 @@ zb_remote_has_parents() (
             return $?
         fi
         leaf="${dir##*/}"
+        stem="$leaf"
+        if [[ -n "${present[$stem.tar]:-}" && -n "${present[$stem.manifest]:-}" ]]; then
+            continue
+        fi
         hash="$(sha256sum "$dir/manifest")" || return 1
-        stem="${leaf:0:155}-zb-${hash:0:64}"
-        [[ -n "${present[$stem.tar]:-}" && -n "${present[$stem.manifest]:-}" ]] || return 1
+        legacy_stem="${leaf:0:155}-zb-${hash:0:64}"
+        [[ -n "${present[$legacy_stem.tar]:-}" && -n "${present[$legacy_stem.manifest]:-}" ]] || return 1
     done < <(zb_list_chain_steps "$snap")
     return 1
 )
@@ -2265,14 +2269,10 @@ zb_upload_snapshot() {
     fi
     [[ "$remote_dir" == /* ]] || remote_dir="/$remote_dir"
 
-    local namespace digest
-    namespace="$(zb_remote_namespace "$job_id")" || return 1
-    remote_dir="${remote_dir}${namespace}/"
-    digest="$(sha256sum "$snap_dir/manifest")" || return 1
     # Publish the sidecar last. Incomplete streams never become restore candidates.
-    local stem="${snap_leaf:0:155}-zb-${digest:0:64}"
-    local tar_name="$stem.tar"
-    local manifest_name="$stem.manifest"
+    local stem="${snap_leaf}"
+    local tar_name="${stem}.tar"
+    local manifest_name="${stem}.manifest"
 
     local snap_bytes=0
     snap_bytes="$(zb_calc_dir_bytes "$snap_dir")"
@@ -2486,9 +2486,6 @@ zb_prune_remote_storage() (
         target_dir="${remote_base}/${cat_sub}/"
     fi
     [[ "$target_dir" == /* ]] || target_dir="/$target_dir"
-    local namespace
-    namespace="$(zb_remote_namespace "$job_id")" || return 1
-    target_dir="${target_dir}${namespace}/"
     local enc_target_dir
     enc_target_dir="$(zb_url_encode_path "$target_dir")"
 
@@ -2507,15 +2504,19 @@ zb_prune_remote_storage() (
     owner="$(zb_host_label)" || return 1
     while IFS= read -r line; do
         line="${line%$'\r'}"
-        [[ "$line" =~ ^[a-zA-Z0-9._+-]+-zb-[a-f0-9]{64}\.(tar|manifest)$ ]] || continue
+        [[ "$line" =~ ^[a-zA-Z0-9._+-]+\.(tar|manifest)$ ]] || continue
         files["$line"]=1
     done <<< "$list_raw"
     if [[ -n "$expected" ]]; then
-        digest="$(sha256sum "$expected/manifest")" || return 1
         stem="${expected##*/}"
-        stem="${stem:0:155}-zb-${digest:0:64}"
-        [[ -n "${files[$stem.tar]:-}" && -n "${files[$stem.manifest]:-}" ]] || return 1
-        expected_stem="$stem"
+        if [[ -n "${files[$stem.tar]:-}" && -n "${files[$stem.manifest]:-}" ]]; then
+            expected_stem="$stem"
+        else
+            digest="$(sha256sum "$expected/manifest")" || return 1
+            stem="${stem:0:155}-zb-${digest:0:64}"
+            [[ -n "${files[$stem.tar]:-}" && -n "${files[$stem.manifest]:-}" ]] || return 1
+            expected_stem="$stem"
+        fi
     fi
     for line in "${!files[@]}"; do
         stem="${line%.*}"
@@ -2525,11 +2526,15 @@ zb_prune_remote_storage() (
         mkdir -- "$d" || return 1
         zb_curl_retry_transient "$curl_bin" "${curl_base[@]}" --max-time 30 -o "$d/manifest" \
             "${base_url}${enc_target_dir}$line" >/dev/null 2>&1 || return 1
-        digest="$(sha256sum "$d/manifest")" || return 1
-        [[ "${digest:0:64}" == "${stem##*-zb-}" ]] || return 1
+        if [[ "$stem" =~ -zb-([a-f0-9]{64})$ ]]; then
+            digest="$(sha256sum "$d/manifest")" || return 1
+            [[ "${digest:0:64}" == "${BASH_REMATCH[1]}" ]] || return 1
+        fi
         zb_read_manifest_meta "$d/manifest" || return 1
-        [[ "$MF_JOB_ID" == "$job_id" && "$MF_HOST" == "$owner" &&
-           "$MF_FORMAT" == zb-backup-v2 && "$MF_FAILED_ACCOUNTS_COUNT" == 0 &&
+        if [[ "$MF_JOB_ID" != "$job_id" || "$MF_HOST" != "$owner" ]]; then
+            continue
+        fi
+        [[ "$MF_FORMAT" == zb-backup-v2 && "$MF_FAILED_ACCOUNTS_COUNT" == 0 &&
            "$MF_CHECKPOINT_TO" =~ ^[0-9]{1,12}$ && "$MF_CHAIN_SEQ" =~ ^[0-9]{1,9}$ ]] || return 1
         [[ "$MF_CHAIN_ID" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
         group="$MF_CHAIN_ID"
