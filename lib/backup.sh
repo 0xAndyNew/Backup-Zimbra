@@ -1137,57 +1137,45 @@ zb_export_metadata_stage() {
 # Identify accounts in acc_file that do NOT yet have any mailbox archive (.tgz or .empty)
 # in any prior step of the active chain (e.g. newly created accounts or accounts whose
 # mailbox export failed on a prior partial-success step), so they are exported as `full`.
-zb_find_unarchived_chain_accounts() {
+zb_find_unarchived_chain_accounts() (
+    set -o pipefail
     local acc_file="$1"
     local out_file="$2"
     shift 2
     local -a prior_dirs=("$@")
 
-    : > "$out_file"
+    : > "$out_file" || return 1
     [[ -s "$acc_file" ]] || return 0
     (( ${#prior_dirs[@]} > 0 )) || return 0
 
-    local archived_tmp
-    archived_tmp="$(mktemp "$ZB_RUN_DIR/.chain_arch_accs.XXXXXX")" || return 1
-    local d f base_acc
-    shopt -s nullglob
+    local d latest_failed=/dev/null
+    local -a mailbox_dirs=()
     for d in "${prior_dirs[@]}"; do
-        [[ -d "$d/mailboxes" ]] || continue
-        for f in "$d/mailboxes"/*.tgz "$d/mailboxes"/*.empty; do
-            base_acc="${f##*/}"
-            base_acc="${base_acc%.tgz}"
-            base_acc="${base_acc%.empty}"
-            [[ -n "$base_acc" ]] && printf '%s\n' "$base_acc" >> "$archived_tmp"
-        done
+        if [[ -d "$d/mailboxes" ]]; then mailbox_dirs+=("$d/mailboxes"); fi
     done
-    shopt -u nullglob
+    d="${prior_dirs[$((${#prior_dirs[@]} - 1))]}"
+    if [[ -f "$d/accounts/failed_accounts.txt" ]]; then latest_failed="$d/accounts/failed_accounts.txt"; fi
 
-    if [[ -s "$archived_tmp" ]]; then
-        LC_ALL=C sort -u -o "$archived_tmp" "$archived_tmp"
-        grep -Fvxf "$archived_tmp" "$acc_file" > "$out_file" 2>/dev/null || true
-    else
-        cp -f -- "$acc_file" "$out_file"
-    fi
-
-    # Self-healing guarantee: any account recorded in the latest prior step's failed_accounts.txt
-    # (or listed in its active_accounts.txt with neither .tgz nor .empty) MUST export Full next run.
-    local latest_prior="${prior_dirs[$((${#prior_dirs[@]} - 1))]}"
-    if [[ -f "$latest_prior/accounts/failed_accounts.txt" && -s "$latest_prior/accounts/failed_accounts.txt" ]]; then
-        local f_em
-        while IFS= read -r f_em; do
-            f_em="$(zb_trim "$f_em")"
-            [[ -n "$f_em" ]] || continue
-            if grep -Fxq -- "$f_em" "$acc_file"; then
-                printf '%s\n' "$f_em" >> "$out_file"
-            fi
-        done < "$latest_prior/accounts/failed_accounts.txt"
-    fi
-    if [[ -s "$out_file" ]]; then
-        LC_ALL=C sort -u -o "$out_file" "$out_file"
-    fi
-    rm -f -- "$archived_tmp"
-    return 0
-}
+    # Keep only currently selected accounts in memory. An explicit failure in
+    # the latest step takes precedence over an older archive for that account.
+    {
+        if (( ${#mailbox_dirs[@]} > 0 )); then
+            find "${mailbox_dirs[@]}" -maxdepth 1 -type f \( -name '*.tgz' -o -name '*.empty' \) -printf '%f\n'
+        fi
+    } | LC_ALL=C awk '
+        FILENAME == ARGV[1] { pending[$0] = 1; next }
+        FILENAME == ARGV[2] {
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+            if ($0 in pending) pending[$0] = 2
+            next
+        }
+        {
+            sub(/\.(tgz|empty)$/, "")
+            if (($0 in pending) && pending[$0] == 1) delete pending[$0]
+        }
+        END { for (account in pending) print account }
+    ' "$acc_file" "$latest_failed" - | LC_ALL=C sort > "$out_file"
+)
 
 # Single account worker invoked in background for parallel mailbox export
 zb_backup_mailbox_worker() {
@@ -1454,31 +1442,44 @@ zb_export_mailboxes_parallel() {
     return 0
 }
 
-# Helper: pack an extracted mailbox directory cleanly without adding a leading "./" prefix
-zb_pack_mailbox_dir() {
+# Zimbra's archive reader consumes each .meta immediately before its data entry.
+zb_pack_mailbox_dir() (
+    set -o pipefail
     local work_dir="$1"
     local out_tgz="$2"
-    local -a entries=() rel_entries=()
-    local e tar_err=""
-    shopt -s dotglob nullglob
-    entries=("$work_dir"/*)
-    shopt -u dotglob nullglob
-    if (( ${#entries[@]} == 0 )); then
-        if ! tar_err="$(tar -czf "$out_tgz" -C "$work_dir" . 2>&1)"; then
-            [[ -n "$tar_err" ]] && zb_warn "tar pack error (${out_tgz##*/}): $(zb_sanitize_line "$tar_err")"
-            return 1
-        fi
-        return 0
-    fi
-    for e in "${entries[@]}"; do
-        rel_entries+=("${e##*/}")
-    done
-    if ! tar_err="$(tar -czf "$out_tgz" -C "$work_dir" -- "${rel_entries[@]}" 2>&1)"; then
-        [[ -n "$tar_err" ]] && zb_warn "tar pack error (${out_tgz##*/}): $(zb_sanitize_line "$tar_err")"
+    if ! find "$work_dir" -mindepth 1 -printf '%y%P\0' |
+        LC_ALL=C sort -z -k1.2 |
+        LC_ALL=C awk '
+            BEGIN { RS = ORS = sprintf("%c", 0) }
+            {
+                path = substr($0, 2)
+                kind = substr($0, 1, 1)
+                if (kind == "d") { dirs[++nd] = path; next }
+                if (kind != "f" || path ~ /\.err$/) { bad = 1; exit 1 }
+                key = path
+                if (sub(/\.meta$/, "", key)) {
+                    meta[key] = path
+                    has_meta = 1
+                } else {
+                    blob[key] = path
+                }
+                if (!(key in seen)) { seen[key] = 1; order[++n] = key }
+            }
+            END {
+                if (bad) exit 1
+                if (!has_meta) for (i = 1; i <= nd; i++) print dirs[i]
+                for (i = 1; i <= n; i++) {
+                    key = order[i]
+                    if (key in meta) print meta[key]
+                    else if (has_meta) exit 1
+                    if (key in blob) print blob[key]
+                }
+            }
+        ' | tar -czf "$out_tgz" -C "$work_dir" --no-recursion --null -T -; then
+        zb_err "Could not pack mailbox archive with intact Zimbra item metadata: ${out_tgz##*/}"
         return 1
     fi
-    return 0
-}
+)
 
 # Helper: extract mailbox tar.gz safely with writable permissions so later delta layers can overwrite
 zb_extract_mailbox_layer() {
@@ -2193,7 +2194,7 @@ zb_remote_has_parents() (
     [[ "$MF_BACKUP_TYPE" == incr ]] || return 0
     local -A present=()
     local -a chain=()
-    listing="$("$client" "$@" --max-time 120 --list-only "$url" 2>/dev/null)" || return 1
+    listing="$(zb_curl_retry_transient "$client" "$@" --max-time 120 --list-only "$url" 2>/dev/null)" || return 1
     while IFS= read -r line; do
         line="${line%$'\r'}"
         [[ "$line" =~ ^[a-zA-Z0-9._+-]+-zb-[a-f0-9]{64}\.(tar|manifest)$ ]] || continue
@@ -2497,7 +2498,7 @@ zb_prune_remote_storage() (
     curl_bin="$(zb_resolve_curl_bin "$curl_proto")"
     local work=""
     trap 'rm -f -- "$cfg"; if [[ -n "$work" ]]; then rm -rf -- "$work"; fi' EXIT
-    list_raw="$("$curl_bin" "${curl_base[@]}" --list-only "${base_url}${enc_target_dir}" 2>/dev/null)" || return 1
+    list_raw="$(zb_curl_retry_transient "$curl_bin" "${curl_base[@]}" --list-only "${base_url}${enc_target_dir}" 2>/dev/null)" || return 1
     if [[ -z "$list_raw" ]]; then [[ -z "$expected" ]]; return $?; fi
     work="$(mktemp -d "$ZB_RUN_DIR/.remote.XXXXXXXX")" || return 1
     local line stem group seq digest hash i key d owner expected_stem=""
@@ -2522,7 +2523,7 @@ zb_prune_remote_storage() (
         [[ "$line" == *.manifest ]] || continue
         d="$work/$stem"
         mkdir -- "$d" || return 1
-        "$curl_bin" "${curl_base[@]}" --max-time 30 -o "$d/manifest" \
+        zb_curl_retry_transient "$curl_bin" "${curl_base[@]}" --max-time 30 -o "$d/manifest" \
             "${base_url}${enc_target_dir}$line" >/dev/null 2>&1 || return 1
         digest="$(sha256sum "$d/manifest")" || return 1
         [[ "${digest:0:64}" == "${stem##*-zb-}" ]] || return 1

@@ -17,7 +17,7 @@ import tarfile
 import time
 
 
-VERSION = "0.3.38"
+VERSION = "0.3.39"
 RELEASE = "1"
 
 

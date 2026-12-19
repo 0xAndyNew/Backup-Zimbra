@@ -1,5 +1,5 @@
 Name:           zimbra-backup
-Version:        0.3.38
+Version:        0.3.39
 Release:        1%{?dist}
 Summary:        Unified multi-job backup and granular restore manager for Zimbra OSE (8.8.15/9/10)
 License:        MIT
@@ -122,6 +122,11 @@ fi
 %attr(0700,zimbra,zimbra) %dir %{_sharedstatedir}/zimbra-backup/run
 
 %changelog
+* Sat Dec 19 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.39-1
+- Order each .meta entry immediately before its data entry when packing Synthetic Full and FFI mailbox archives, and fail closed on unpaired data.
+- Speed up bulk Full-account classification across multi-step chains while preserving latest failed_accounts.txt retries.
+- Retry transient curl exit 28 (FTP 421 passive socket busy) on idempotent FTP/SFTP operations via zb_curl_retry_transient without masking TLS error 64.
+
 * Fri Dec 18 2026 Zimbra Backup Maintainers <ops@localhost> - 0.3.38-1
 - Verify backup completeness and chain lineage before pruning or restoring.
 - Guard temporary account activation and track unresolved status changes.

@@ -10,7 +10,7 @@ shopt -u patsub_replacement 2>/dev/null || true
 ZB_NL=$'\n'
 ZB_CR=$'\r'
 
-ZB_VERSION="0.3.38"
+ZB_VERSION="0.3.39"
 ZB_PKG_RELEASE="1"
 ZB_STATE_DIR="${ZB_STATE_DIR:-/var/lib/zimbra-backup}"
 ZB_SETTINGS_FILE="$ZB_STATE_DIR/settings.conf"
@@ -836,5 +836,37 @@ zb_resolve_curl_bin() {
     fi
     printf '%s\n' "${cur_curl:-curl}"
     return 0
+}
+
+# Retry an idempotent curl call on transient exit 28 (e.g. FTP 421 passive socket busy)
+# without using curl --retry, which can mask SSL error 64 as exit 0 in some curl builds.
+zb_curl_retry_transient() {
+    local client="$1"
+    shift
+    local attempt=1 rc=0 err_tmp=""
+    err_tmp="$(mktemp "${ZB_RUN_DIR:-/tmp}/.curl_retry.XXXXXX" 2>/dev/null || true)"
+    while (( attempt <= 3 )); do
+        rc=0
+        if [[ -n "$err_tmp" ]]; then
+            "$client" "$@" 2>"$err_tmp" || rc=$?
+        else
+            "$client" "$@" || rc=$?
+        fi
+        if (( rc == 0 )); then
+            [[ -n "$err_tmp" ]] && rm -f -- "$err_tmp"
+            return 0
+        fi
+        if (( rc != 28 || attempt >= 3 )); then
+            if [[ -n "$err_tmp" ]]; then
+                cat "$err_tmp" >&2 2>/dev/null || true
+                rm -f -- "$err_tmp"
+            fi
+            return "$rc"
+        fi
+        sleep 1
+        attempt=$((attempt + 1))
+    done
+    [[ -n "$err_tmp" ]] && rm -f -- "$err_tmp"
+    return "$rc"
 }
 

@@ -394,3 +394,70 @@ echo 'PASS H: doctor reports unreadable cron, restore menu checks permissions an
     [[ "${#ZB_FTP_NAMES[@]}" == 2 ]] || fail "unpublished TAR appeared in restore catalog"
 )
 echo 'PASS F: namespace, missing sidecar, ownership, retention and three-step restore'
+
+# Detect accounts that still need a Full without losing the latest failure list.
+(
+    mkdir -p "$work/classify/first/mailboxes" "$work/classify/latest/"{accounts,mailboxes}
+    cd "$work/classify"
+    printf '%s\n' new@example.test retry@example.test saved@example.empty empty@example.test > selected
+    touch first/mailboxes/{retry@example.test,saved@example.empty}.tgz first/mailboxes/empty@example.test.empty
+    touch latest/mailboxes/{saved@example.empty,outside@example.test}.tgz
+    printf '  retry@example.test \r\noutside@example.test\n' > latest/accounts/failed_accounts.txt
+    zb_find_unarchived_chain_accounts selected actual first latest
+    printf '%s\n' new@example.test retry@example.test > expected
+    cmp expected actual || fail 'incorrect Full selection for a mixed chain'
+    zb_find_unarchived_chain_accounts selected actual absent
+    LC_ALL=C sort selected > expected
+    cmp expected actual || fail 'missing mailboxes must select all accounts for Full'
+)
+echo 'PASS J: bulk Full selection preserves latest failures and archive suffixes'
+
+# Zimbra binds each data entry to the immediately preceding .meta entry.
+(
+    mkdir -p "$work/pack/Inbox" "$work/pack/Contacts"
+    touch "$work/pack/Inbox/one.eml" "$work/pack/Inbox/two.eml" \
+        "$work/pack/Inbox/two.eml.meta" "$work/pack/Inbox/one.eml.meta" \
+        "$work/pack/Contacts/contact.meta"
+    zb_pack_mailbox_dir "$work/pack" "$work/packed.tgz"
+    tar -tzf "$work/packed.tgz" > "$work/packed.actual"
+    printf '%s\n' Contacts/contact.meta Inbox/one.eml.meta Inbox/one.eml \
+        Inbox/two.eml.meta Inbox/two.eml > "$work/packed.expected"
+    cmp "$work/packed.expected" "$work/packed.actual" || fail 'metadata and data entries separated in archive'
+    touch "$work/pack/Inbox/bad.eml"
+    reject zb_pack_mailbox_dir "$work/pack" "$work/bad-pack.tgz"
+)
+echo 'PASS K: Zimbra metadata precedes its data and unpaired data fails closed'
+
+# Transient curl exit 28 (e.g. FTP 421 passive socket busy) retries while exit 64 fails closed.
+(
+    mkdir -p "$work/curl_retry"
+    cat > "$work/curl_retry/fake-curl" <<'SH'
+#!/usr/bin/env bash
+mode="$1"
+state="$2"
+count=0
+[[ -f "$state" ]] && read -r count < "$state"
+count=$((count + 1))
+printf '%s\n' "$count" > "$state"
+if [[ "$mode" == "transient28" ]]; then
+    if (( count < 2 )); then
+        printf 'curl: (28) Timeout was reached\n' >&2
+        exit 28
+    fi
+    printf 'OK_AFTER_RETRY\n'
+    exit 0
+fi
+printf 'curl: (64) Requested SSL level failed\n' >&2
+exit 64
+SH
+    chmod +x "$work/curl_retry/fake-curl"
+    out="$(zb_curl_retry_transient "$work/curl_retry/fake-curl" transient28 "$work/curl_retry/c1" 2>&1)"
+    [[ "$out" == "OK_AFTER_RETRY" ]] || fail "unexpected transient retry output: $out"
+    [[ "$(cat "$work/curl_retry/c1")" == "2" ]] || fail 'expected exactly 2 attempts for exit 28'
+    rc=0
+    err="$(zb_curl_retry_transient "$work/curl_retry/fake-curl" ssl64 "$work/curl_retry/c2" 2>&1)" || rc=$?
+    [[ "$rc" == 64 ]] || fail "expected exit 64 preserved, got $rc"
+    [[ "$(cat "$work/curl_retry/c2")" == "1" ]] || fail 'must not retry SSL exit 64'
+    [[ "$err" == *"Requested SSL level failed"* ]] || fail "missing stderr on exit 64: $err"
+)
+echo 'PASS L: transient curl exit 28 retries cleanly and SSL exit 64 fails closed'

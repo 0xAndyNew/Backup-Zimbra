@@ -248,7 +248,7 @@ zb_test_ftp() (
     local curl_proto="$proto" curl_bin curl_out="" curl_rc=0
     [[ "$proto" == "ftp" && "${FTP_SSL:-no}" == "yes" ]] && curl_proto="ftps"
     curl_bin="$(zb_resolve_curl_bin "$curl_proto")"
-    curl_out="$("$curl_bin" "${curl_args[@]}" "$target_url" 2>&1 >/dev/null)" || curl_rc=$?
+    curl_out="$(zb_curl_retry_transient "$curl_bin" "${curl_args[@]}" "$target_url" 2>&1 >/dev/null)" || curl_rc=$?
     rm -f -- "$cfg" 2>/dev/null || true
     cfg=""
     if [[ -n "${FTP_PASSWORD:-}" ]]; then
