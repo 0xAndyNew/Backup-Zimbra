@@ -1,7 +1,7 @@
 # Kế hoạch hoàn tất kiểm chứng và triển khai an toàn trên Zimbra Production quy mô lớn
 
-**Trạng thái:** Đã hoàn tất kiểm thử lab Zimbra 2 VM (Full+Incr, FFI, Synthetic Full, DR 4 ca, LDAP, SMTP, SFTP, FileZilla FTP), sửa lỗi và build/xác minh ứng viên `0.3.39-1` ngày 19/12/2026; các cổng baseline/benchmark/pilot production vẫn ở trạng thái chờ duyệt.  
-**Phiên bản mã hiện có:** `0.3.39-1` (xây dựng trên nền `0.3.38-1`, commit `67a7df8c06062d690312c50f1658a2b6b38664de`).  
+**Trạng thái:** Đã hoàn tất kiểm thử lab Zimbra 2 VM (Full+Incr, FFI, Synthetic Full, DR 4 ca, 30 tài khoản ~150,6 MiB, `--mode reset`, LDAP, SMTP, Telegram, SFTP, FileZilla FTP), xanh CI 5/5 và phát hành chính thức **`v0.3.39`** ngày 19/12/2026; các cổng baseline/benchmark/pilot production vẫn chờ duyệt riêng.  
+**Phiên bản hiện có:** `0.3.39-1` ([GitHub Release v0.3.39](https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.39)).  
 **Mục tiêu:** Có bằng chứng cho từng tính năng, khôi phục được dữ liệu, đo được giới hạn tải và triển khai theo từng bước có thể dừng/quay lui mà không làm gián đoạn thư.
 
 Kế hoạch này bổ sung cho [kế hoạch kiểm tra Zimbra hiện có](./KE_HOACH_KIEM_TRA_ZIMBRA.md). Không chạy lệnh ghi dữ liệu, thay đổi lịch, cập nhật gói, xóa bản sao hay khôi phục trên production nếu chưa có thay đổi riêng được duyệt, cửa sổ thao tác, bản sao độc lập và người chịu trách nhiệm tại chỗ. Mật khẩu, token, địa chỉ người dùng và nội dung thư thật không được đưa vào báo cáo hoặc commit.

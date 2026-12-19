@@ -1,6 +1,6 @@
 # Checklist nghiệm thu Backup-Zimbra Production
 
-Cập nhật: **19/12/2026 (UTC+7)** · Ứng viên mới `0.3.39-1` (trên nền commit `67a7df8c06062d690312c50f1658a2b6b38664de`).
+Cập nhật: **19/12/2026 (UTC+7)** · Bản phát hành **`v0.3.39`** (`0.3.39-1`, đã công bố tại [GitHub Release v0.3.39](https://github.com/0xAndyNew/Backup-Zimbra/releases/tag/v0.3.39)).
 
 Tài liệu theo dõi [kế hoạch hoàn tất production](../KE_HOACH_HOAN_TAT_PRODUCTION_QUY_MO_LON.md). Chưa phê duyệt triển khai production. Không lưu thông tin đăng nhập, địa chỉ mailbox thật hoặc nội dung thư thật trong hồ sơ.
 
@@ -83,7 +83,7 @@ Cần lặp lại ở tải đại diện production (với ổ lưu backup riê
 ### Điều kiện còn thiếu
 
 - Bản Synthetic Full và chuỗi FFI đã tạo trước bản sửa cần khôi phục thử trên bản sao. Checksum hợp lệ chỉ xác nhận tệp nguyên vẹn. Giữ các chuỗi cũ và bản Full độc lập khi đánh giá khả năng phục hồi.
-- Diễn tập DR đơn nút trên bộ dữ liệu mẫu (~6 MiB) giữa hai VM cùng host VMware đã đạt đủ ba chế độ (`Full + Incremental`, `FFI`, `Synthetic Full`), ca từ chối bản sao hỏng, diễn tập đầu-cuối qua FTP FileZilla + Telegram và chế độ khôi phục ghi đè `--mode reset` trên đúng gói `0.3.39-1`; vẫn cần kiểm chứng khôi phục ở quy mô/RPO/RTO đại diện production và tình huống nhiều nút trong môi trường DR riêng (nếu hệ thống production có nhiều nút). Phiên bản `0.3.39-1` (commit `09dc4cb`) đã xanh toàn bộ 5/5 job CI và sẵn sàng phát hành GitHub Release `v0.3.39`.
+- Diễn tập DR đơn nút trên bộ dữ liệu mẫu (~6 MiB) và bài đo 30 tài khoản (~150,6 MiB) giữa hai VM cùng host VMware đã đạt đủ ba chế độ (`Full + Incremental`, `FFI`, `Synthetic Full`), ca từ chối bản sao hỏng, diễn tập đầu-cuối qua FTP FileZilla + Telegram và chế độ khôi phục ghi đè `--mode reset` trên đúng gói `0.3.39-1`; vẫn cần kiểm chứng khôi phục ở quy mô/RPO/RTO đại diện production và tình huống nhiều nút trong môi trường DR riêng (nếu hệ thống production có nhiều nút). Bản phát hành **`v0.3.39`** đã xanh 5/5 job CI và được công bố trên GitHub Releases kèm `.deb`, `.rpm` và `SHA256SUMS`.
 - Production cần thống kê quy mô và tải, ngưỡng vận hành, RPO/RTO, dung lượng dự phòng và cửa sổ chạy. Chưa có dữ liệu đó để xác nhận giới hạn tải, thí điểm hoặc kết luận sẵn sàng triển khai. Các lượt test dùng miền và kho tách biệt. Dịch vụ kiểm tra chính tả đã báo dừng trong baseline lab. LDAP, mailbox, MTA chạy và các ca đo trước/sau xác nhận trạng thái dịch vụ và cron.
 
 Hồ sơ cục bộ nằm dưới `dist/live-acceptance-20261219/`, `dist/live-scale-20261219/`, `dist/live-scale30-20261219/`, `dist/live-sfb-20261219/`, `dist/live-ffi-fixed-20261219/`, `dist/live-ldap-20261219/`, `dist/live-sftp-retest-20261219/`, `dist/live-smtp-20261219/`, `dist/live-ftp-20261219/`, `dist/live-telegram-20261219/` và `dist/release-0.3.39-1/`. Các nhật ký thô và gói kiểm thử được giữ ngoài Git.
