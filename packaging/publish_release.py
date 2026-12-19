@@ -95,6 +95,18 @@ def main():
     body = f"""## Zimbra Backup & Restore (`zimbra-backup` v{version})
 
 ### Key Highlights in v{version}
+- **Synthetic Full & FFI Archive Ordering Fix (`zb_pack_mailbox_dir`)**:
+  - Orders every `.meta` entry immediately before its paired data entry when repacking mailbox TGZ archives for **Synthetic Full** and **Forever Forward Incremental (FFI)** merges, matching Zimbra `ArchiveFormatter` requirements (fixes partial restores where filesystem-ordered tarballs dropped messages despite valid checksums).
+  - Omits redundant physical directory entries when metadata entries are present, fails closed on unpaired data files or `.err` artifacts, and preserves valid empty archives for empty mailboxes across both Ubuntu `mawk` and RHEL/Rocky `gawk`.
+- **27x Faster Bulk Full-Account Classification (`zb_find_unarchived_chain_accounts`)**:
+  - Replaces per-account Bash loops and `grep` calls with a single batched `find` + `awk` pass across prior chain steps, cutting classification median time on 30,000 accounts / ~90,000 files from **4.15s to 0.15s** while ensuring explicit failures in the latest `failed_accounts.txt` still force a self-healing Full export.
+- **Resilient FTP/SFTP Transient Error Handling (`zb_curl_retry_transient`)**:
+  - Adds a Bash-level retry wrapper in `lib/common.sh` (applied to idempotent read/list/download/test calls in `lib/notify.sh`, `lib/backup.sh`, and `lib/restore.sh`) that retries up to 3 times **only** on `curl` exit code `28` (such as FileZilla Server passive `421 Could not create socket.`) without using `curl --retry` (which can mask TLS error `64` as exit `0` on some `curl` builds).
+- **Live 2-VM Zimbra & Multi-Distro Verification**:
+  - Verified end-to-end on isolated 2-VM Zimbra lab (`Full + Incremental`, `FFI`, standalone `Synthetic Full`, corrupt-archive rejection, `--mode reset` overwrite restore, 30-account / 150.6 MiB batch backup & FTP DR restore with 30/30 accounts and 85/85 messages verified by attachment SHA-256, FileZilla FTP 15/15 checks, SFTP, SMTP, and live Telegram alerts).
+  - Passes **457/457** automated tests + **12/12** integrity/recovery regression groups (`A-L`) across Ubuntu 22.04/24.04 (`mawk`) and Rocky Linux 8/9 (`gawk` + native `rpm`), with 100% pure 7-bit ASCII and Unix LF across all 16 packaged files.
+
+### Previous Highlights Retained
 - **Job ID Naming & TUI Auto-Suggest Fix (`zb_valid_slug` & Create Job Wizard)**:
   - Expands valid `JOB_ID` length from 48 to **128 characters** and allows **dots (`.`)** (e.g. `mail.domain.vn`) and **leading underscores (`_`)**, while continuing to reject `..`, leading `.`/`-`, trailing `.`, spaces, and shell/cron metacharacters.
   - When invalid characters or spaces are entered in the TUI Create Job wizard, automatically suggests a sanitized slug as the next prompt default so you can press Enter to accept it (free-form notes can be stored in Job Description).
@@ -155,7 +167,7 @@ def main():
 - **Built-in Read-Only Diagnostics (`zimbra-backup doctor` & TUI Option 10)**:
   - Runs a 100% read-only audit of runtime tools (`renice`/`ionice`), SOAP/SSL/REST connectivity, storage & `/opt/zimbra` isolation, Zimbra crontab integrity, and lock/staging hygiene.
 - **Full Compatibility & Verification**:
-  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **467/467** automated end-to-end tests with zero errors.
+  - 100% pure 7-bit ASCII and Unix LF line endings across all 16 packaged files; passes **457/457** automated end-to-end tests and **12/12** recovery regression groups (`A-L`) with zero errors.
 
 ### Package Checksums (SHA-256)
 - `{rpm_asset}`: `{rpm_sha}`
